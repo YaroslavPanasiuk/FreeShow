@@ -25,6 +25,7 @@ class Closing {
 
 struct PlayerCounters {
     int64_t shown = 0, repeated = 0, skipped = 0, late = 0; // late: the frame that was due was not decoded yet
+    double behindSound = 0; // seconds, of the last video that is heard
 };
 
 // Plays one video and never makes the screen wait for the file or the decoder.

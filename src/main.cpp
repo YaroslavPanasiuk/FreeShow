@@ -6,6 +6,7 @@
 #include "scene.h"
 #include "textlayer.h"
 #include <cstdio>
+#include <share.h>
 #include <algorithm>
 #include <array>
 #include <map>
@@ -57,7 +58,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!output) return stop(4);
 
     FILE* log = nullptr;
-    if (options.count("stats") && _wfopen_s(&log, wide(options["stats"]).c_str(), L"w")) return error = "cannot write the statistics file", stop(5);
+    if (options.count("stats") && !(log = _wfsopen(wide(options["stats"]).c_str(), L"w", _SH_DENYWR))) return error = "cannot write the statistics file", stop(5);
     std::printf("fsengine: %s, %dx%d at %.3f Hz\n", device->name.c_str(), output->stats().width, output->stats().height, output->refreshHz());
     std::fflush(stdout);
 
@@ -162,8 +163,8 @@ int wmain(int argc, wchar_t** argv) {
             logged = t;
             const OutputStats& o = output->stats();
             const DecoderStats d = layers.decoder();
-            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, layers.counters.shown, layers.counters.repeated,
-                         layers.counters.skipped, layers.counters.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, o.waitMs, o.lockMs, o.drawMs, o.presentMs);
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"behindSoundMs\":%.0f,\"decoders\":%d,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, layers.counters.shown, layers.counters.repeated,
+                         layers.counters.skipped, layers.counters.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, layers.counters.behindSound * 1000, layers.decoding(), o.waitMs, o.lockMs, o.drawMs, o.presentMs);
             output->resetLongest();
             std::fflush(log);
         }

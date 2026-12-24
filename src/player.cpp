@@ -91,6 +91,7 @@ void Player::followSound(double seconds) {
     double off = soundTime + (seconds - soundAt) - held->time; // more than 0: the picture is late
     if (loop && length > 0) off = std::remainder(off, length);
     else if (decoder->stats().ended) return;
+    counters.behindSound = off;
     if (std::abs(off) > TOO_FAR) {
         if (seconds - soughtAt < 2) return;
         soughtAt = seconds;
