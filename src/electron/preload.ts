@@ -69,6 +69,11 @@ ipcRenderer.on("STREAM_PORT", (event) => {
     window.postMessage({ type: "STREAM_PORT" }, "*", [event.ports[0]])
 })
 
+// the link between a preview or stage display and the output window it shows (SharedFrames.ts); no port when there is nothing to link to
+ipcRenderer.on("SHARED_FRAMES_PORT", (event, data) => {
+    window.postMessage({ type: "SHARED_FRAMES_PORT", linkId: data?.linkId, outputId: data?.outputId, role: data?.role }, "*", event.ports?.length ? [event.ports[0]] : [])
+})
+
 ipcRenderer.on("AUDIO_PORT", (event, data) => {
     if (event.ports && event.ports.length > 0) {
         window.postMessage({ type: "AUDIO_PORT_RESPONSE", targetId: data?.targetId }, "*", [event.ports[0]])

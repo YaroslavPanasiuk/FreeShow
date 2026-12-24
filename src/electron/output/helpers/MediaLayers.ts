@@ -8,12 +8,13 @@ import { SenderThread } from "../../capture/SenderThread"
 import { OutputHelper } from "../OutputHelper"
 import { OutputLifecycle } from "./OutputLifecycle"
 import { RenderGroups } from "./RenderGroups"
+import { SharedFrames } from "./SharedFrames"
 
 // One hidden media window per shared background video, composited under each output page by the capture worker.
 
 type Layer = { path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; alpha: number }
 type Spec = { outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; width: number; height: number; clock: number | null }
-type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; size: string }
+type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; size: string; ready: boolean }
 
 const STATS = !!process.env.FS_CAP_STATS
 
@@ -37,6 +38,7 @@ export class MediaLayers {
         for (const key of this.used.get(outputId) || []) if (!keys.includes(key)) this.release(key, outputId)
         this.used.set(outputId, new Set(keys))
         SenderThread.post({ type: "mediaAssign", outputId, layers: keys.map((key, i) => ({ key, alpha: layers[i].alpha })), fill })
+        SharedFrames.refresh(outputId)
         OutputHelper.Lifecycle.updateRenderBackground(outputId)
     }
 
@@ -44,10 +46,16 @@ export class MediaLayers {
         return (this.used.get(outputId)?.size || 0) > 0
     }
 
+    /** the loaded windows playing this output's videos, newest last, each with the output id its page plays under */
+    static playersOf(outputId: string) {
+        return [...this.sources.values()].filter((src) => src.ready && src.members.has(outputId) && !src.win.isDestroyed()).map((src) => ({ window: src.win, outputId: src.spec.outputId }))
+    }
+
     static removeOutput(outputId: string) {
         for (const key of this.used.get(outputId) || []) this.release(key, outputId)
         this.used.delete(outputId)
         SenderThread.post({ type: "mediaAssign", outputId, layers: [], fill: [0, 0, 0] })
+        SharedFrames.refresh(outputId)
     }
 
     /** media windows need the same playback state, media and styles as outputs */
@@ -57,7 +65,10 @@ export class MediaLayers {
 
     static sourceReady(sender: WebContents) {
         for (const src of this.sources.values()) {
-            if (!src.win.isDestroyed() && src.win.webContents === sender) src.win.webContents.send(OUTPUT, { channel: "MEDIA_SOURCE", data: src.spec })
+            if (src.win.isDestroyed() || src.win.webContents !== sender) continue
+            src.win.webContents.send(OUTPUT, { channel: "MEDIA_SOURCE", data: src.spec })
+            src.ready = true
+            for (const outputId of src.members) SharedFrames.refresh(outputId)
         }
     }
 
@@ -81,7 +92,7 @@ export class MediaLayers {
             if (STATS) console.info("[MEDIA] media layers unavailable here; the page keeps its own video")
             return key
         }
-        const src: Source = { key, base, win, spec, members: new Set([outputId]), held: new Map(), frames: 0, size: "" }
+        const src: Source = { key, base, win, spec, members: new Set([outputId]), held: new Map(), frames: 0, size: "", ready: false }
         this.sources.set(key, src)
         if (STATS) console.info(`[MEDIA] source for ${spec.path} at ${spec.width}x${spec.height}, sources=${this.sources.size}`)
         this.startStats()
