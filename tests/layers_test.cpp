@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
         std::printf("loop on: frame %d after %.2f s\n", n, passed);
         CHECK(n > 10 && n < passed * 50 + 10, "after switching the loop on: frame %d after %.2f s", n, passed);
     }
-    const std::string withSound = (std::filesystem::temp_directory_path() / "fsengine_sound.mp4").string();
+    const std::string withSound = (std::filesystem::temp_directory_path() / ("fsengine_sound_" + std::string(argv[1]) + ".mp4")).string();
     std::system(("ffmpeg -v error -y -i \"" + A + "\" -f lavfi -i sine=440 -c:v copy -c:a aac -shortest \"" + withSound + "\"").c_str());
     for (int kind = 0; kind < 3; kind++) {
         // FreeShow's time is 0.2 s ahead: only a video that is heard follows, and evenly

@@ -202,6 +202,13 @@ void Output::nextRefresh(int64_t& refresh, double& seconds) {
         // pictures already handed over take one refresh each
         r = (int64_t)s.PresentRefreshCount + (int64_t)(handed + 1 - s.PresentCount);
         when = s.SyncQPCTime.QuadPart + (int64_t)((r - (int64_t)s.SyncRefreshCount) * period);
+        // the refreshes that a covered window misses are not in there, and no picture becomes visible in the past
+        const double past = (now() - when) / period;
+        if (past > 1) {
+            const int64_t n = (int64_t)std::ceil(past);
+            r += n;
+            when += (int64_t)(n * period);
+        }
         if (!baseRefresh) baseRefresh = r - lastRefresh - 1;
         r -= baseRefresh; // go on counting after the screen came back
     } else {
