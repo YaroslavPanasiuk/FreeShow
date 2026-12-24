@@ -1,5 +1,6 @@
 #pragma once
 #include "decoder.h"
+#include "scene.h"
 #include <array>
 #include <vector>
 
@@ -9,9 +10,10 @@ void colourMatrix(const VideoFrame& v, float out[3][4]);
 struct VideoLayer {
     const VideoFrame* frame; // may be null
     double alpha;
+    Fit fit = Fit::Contain;
 };
 
-// Draws one picture: fill colour, videos fitted into it, text on top.
+// Draws one picture: fill colour, videos fitted into it, text on top. Several outputs can share it.
 class Renderer {
   public:
     static std::unique_ptr<Renderer> create(Device& device, std::string& error);

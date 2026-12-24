@@ -59,7 +59,7 @@ void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const
     c.VSSetShader(vertex.Get(), nullptr, 0);
     c.PSSetSamplers(0, 1, sampler.GetAddressOf());
 
-    for (const auto& [video, alpha] : videos) {
+    for (const auto& [video, alpha, fit] : videos) {
         if (!video || !video->luma || alpha <= 0) continue;
         D3D11_TEXTURE2D_DESC size;
         video->nv12->GetDesc(&size);
@@ -70,9 +70,10 @@ void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const
         k.lumaTexel[0] = 1.f / size.Width;
         k.lumaTexel[1] = 1.f / size.Height;
         c.UpdateSubresource(constants.Get(), 0, nullptr, &k, 0, 0);
-        // the whole video, as large as it fits
-        const double scale = std::min((double)width / video->width, (double)height / video->height);
-        const float w = (float)std::round(video->width * scale), h = (float)std::round(video->height * scale);
+        // the whole video as large as it fits, or so large that it leaves no bars, or stretched
+        const double across = (double)width / video->width, down = (double)height / video->height;
+        const double scale = fit == Fit::Cover ? std::max(across, down) : std::min(across, down);
+        const float w = (float)std::round(video->width * (fit == Fit::Fill ? across : scale)), h = (float)std::round(video->height * (fit == Fit::Fill ? down : scale));
         D3D11_VIEWPORT view{std::floor((width - w) / 2), std::floor((height - h) / 2), w, h, 0, 1};
         c.RSSetViewports(1, &view);
         ID3D11ShaderResourceView* planes[] = {video->luma.Get(), video->chroma.Get()};

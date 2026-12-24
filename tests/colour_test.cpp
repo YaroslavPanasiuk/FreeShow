@@ -39,6 +39,20 @@ int main(int argc, char** argv) {
         r->draw(t.view.Get(), 1440, 1080, {{f.get(), 1}}, nullptr, {10, 20, 30});
         CHECK(near3(t.at(*d, 720, 60), {10, 20, 30}, 0) && near3(t.at(*d, 720, 1020), {10, 20, 30}, 0), "no bars");
         CHECK(!near3(t.at(*d, 720, 300), {10, 20, 30}, 10), "no video between the bars");
+        // the same without bars: the sides cut off, or squeezed
+        r->draw(t.view.Get(), 1920, 1080, {{f.get(), 1}}, nullptr, {0, 0, 0});
+        std::vector<std::array<int, 3>> whole;
+        const int inside[][2] = {{380, 400}, {600, 400}, {940, 300}, {1280, 400}, {1480, 400}, {815, 670}, {1270, 670}};
+        for (auto& q : inside) whole.push_back(t.at(*d, q[0], q[1]));
+        for (Fit fit : {Fit::Cover, Fit::Fill}) {
+            r->draw(t.view.Get(), 1440, 1080, {{f.get(), 1, fit}}, nullptr, {255, 0, 255});
+            for (size_t i = 0; i < std::size(inside); i++) {
+                const int x = fit == Fit::Cover ? inside[i][0] - 240 : inside[i][0] * 3 / 4;
+                CHECK(near3(t.at(*d, x, inside[i][1]), whole[i], 6), "fit %d: another picture at %d,%d", (int)fit, x, inside[i][1]);
+            }
+            for (int x : {0, 1439})
+                for (int y : {0, 1079}) CHECK(!near3(t.at(*d, x, y), {255, 0, 255}, 40), "fit %d: a gap at %d,%d", (int)fit, x, y);
+        }
     }
     // two half-transparent videos over the fill colour, as a browser mixes them
     auto other = Decoder::open(*d, wide(std::string(argv[2]) + "/h264_1080p50_B.mp4"), error);

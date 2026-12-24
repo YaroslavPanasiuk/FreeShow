@@ -16,6 +16,7 @@ class Link {
     };
     static std::unique_ptr<Link> open(const std::string& name, const std::string& greeting, std::string& error);
     ~Link();
+    void notify(HANDLE event) { news = event; } // set with every line
     bool next(Line& line);
     void send(const std::string& text); // dropped when nobody is connected
     bool sendBytes(std::string&& bytes); // false: the last ones have not left yet, or nobody is connected
@@ -33,4 +34,5 @@ class Link {
     std::string out;
     std::thread thread;
     std::atomic<bool> client{false};
+    std::atomic<HANDLE> news{nullptr};
 };

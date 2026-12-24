@@ -24,6 +24,10 @@ class FrameClock {
     // lead: of the screen that this one follows
     int64_t frameFor(int64_t refresh, double seconds, const std::optional<Behind>& lead = {});
     Behind behind() const { return delay; }
+    // Starts with this frame if that keeps step with the lead; otherwise with the one that is due.
+    void startWith(int64_t frame) { first = frame; }
+    // when the frame 0 is due, for a clip that starts with this refresh: seconds after it
+    double head() const { return perFrame ? 0 : 0.5 / fps; }
 
     // the refresh rate is close enough to a whole multiple of the clip rate to count refreshes
     bool locked() const { return perFrame > 0; }
@@ -37,6 +41,8 @@ class FrameClock {
     int64_t anchorRefresh = 0, anchorFrame = 0, last = 0;
     Beat now;
     Behind delay;
+    double home = 0; // where a locked clock without a lead keeps its delay
+    std::optional<int64_t> first;
 };
 
 // Decides at which refreshes a picture goes out to a receiver with its own rate, such as NDI.

@@ -5,18 +5,18 @@
 #include <future>
 #include <vector>
 
-// The streams that FreeShow wants from this output. Setting them up and ending them takes long, so both happen in the background.
+// The streams that FreeShow wants from one output. Setting them up and ending them takes long, so both happen in the background.
 class Sending {
   public:
-    Sending(Device& d, std::unique_ptr<Link> l) : device(d), link(std::move(l)) {}
+    Sending(Device& d, Link& l) : device(d), link(l) {} // the link has to outlive it
     ~Sending();
     void want(const FramesMsg& wish, double screenHz);
-    void listen(); // to the reader of the pictures
-    bool wanted() const { return !streams.empty() && link->connected(); }
+    void newReader();                  // it has nothing to give back
+    void done(const FrameDoneMsg& d);  // it has read one
+    void poll();                       // streams that are ready
+    bool wanted() const { return !streams.empty() && link.connected(); }
     // the output's finished picture at this refresh
     void take(ID3D11RenderTargetView* target, int64_t refresh, double seconds, const Beat& video);
-    // a place to draw while no screen is there
-    ID3D11RenderTargetView* spare(int width, int height);
     bool takeError(std::string& text);
     // pictures handed over, and left out because someone was behind
     std::pair<int64_t, int64_t> counts() const;
@@ -36,11 +36,9 @@ class Sending {
     void end(Stream& s);
 
     Device& device;
-    std::unique_ptr<Link> link; // outlives the streams, whose threads write to it
+    Link& link;
     std::vector<Stream> streams;
     std::vector<std::future<void>> ending;
     std::string error;
     int64_t given = 0, leftOut = 0; // of ended streams
-    ComPtr<ID3D11Texture2D> spareTexture;
-    ComPtr<ID3D11RenderTargetView> spareView;
 };

@@ -19,6 +19,9 @@ double perSecond() {
     return f;
 }
 
+// one zero for all outputs, so that they agree on where a video is
+const int64_t zero = now();
+
 LRESULT CALLBACK onMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
     if (msg == WM_SETCURSOR) return SetCursor(nullptr), TRUE;
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
@@ -26,6 +29,15 @@ LRESULT CALLBACK onMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
     if (msg == WM_CLOSE) return PostQuitMessage(0), 0;
     return DefWindowProcW(w, msg, a, b);
 }
+}
+
+double secondsNow() { return (now() - zero) / perSecond(); }
+
+std::wstring displayAt(int x, int y) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // the position is in real pixels
+    MONITORINFOEXW monitor{};
+    monitor.cbSize = sizeof monitor;
+    return GetMonitorInfoW(MonitorFromPoint({x, y}, MONITOR_DEFAULTTONULL), &monitor) ? monitor.szDevice : L"";
 }
 
 bool findDisplay(const std::wstring& name, RECT& area, double& refreshHz) {
@@ -82,7 +94,47 @@ std::unique_ptr<Output> Output::open(Device& device, const std::wstring& display
     return o;
 }
 
+std::unique_ptr<Output> Output::open(Device& device, int width, int height, double fps) {
+    std::unique_ptr<Output> o(new Output(device, L"", true));
+    o->counters.width = width;
+    o->counters.height = height;
+    o->counters.refreshHz = fps;
+    return o;
+}
+
 Output::~Output() { hide(); }
+
+ID3D11RenderTargetView* Output::hidden() {
+    D3D11_TEXTURE2D_DESC desc{};
+    if (hiddenTexture) hiddenTexture->GetDesc(&desc);
+    if ((int)desc.Width == counters.width && (int)desc.Height == counters.height) return hiddenView.Get();
+    desc = {(UINT)counters.width, (UINT)counters.height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    hiddenView.Reset();
+    if (FAILED(device.d3d->CreateTexture2D(&desc, nullptr, hiddenTexture.ReleaseAndGetAddressOf())) || FAILED(device.d3d->CreateRenderTargetView(hiddenTexture.Get(), nullptr, &hiddenView))) return nullptr;
+    return hiddenView.Get();
+}
+
+void Output::runTimed(Drawing& drawing) {
+    const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    for (;;) {
+        const int64_t refresh = std::max(lastRefresh + 1, (int64_t)std::ceil(secondsNow() * counters.refreshHz));
+        const double seconds = refresh / counters.refreshHz;
+        LARGE_INTEGER wait;
+        wait.QuadPart = -(int64_t)((seconds - secondsNow()) * 1e7);
+        if (wait.QuadPart < 0 && timer && SetWaitableTimer(timer, &wait, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 1000);
+        else if (wait.QuadPart < 0) Sleep((DWORD)(-wait.QuadPart / 10000));
+        if (started) counters.missed += refresh - lastRefresh - 1;
+        started = true;
+        lastRefresh = refresh;
+        if (!drawing.prepare(refresh, seconds)) break;
+        if (!drawing.needed()) continue;
+        ContextLock g(device);
+        if (auto* target = hidden()) drawing.draw(target, counters.width, counters.height);
+        device.ctx->Flush();
+        counters.refreshes++;
+    }
+    if (timer) CloseHandle(timer);
+}
 
 bool Output::show(std::string& error) {
     if (!findDisplay(display, area, counters.refreshHz)) return error = "screen not found: " + utf8(display), false;
@@ -154,19 +206,21 @@ void Output::nextRefresh(int64_t& refresh, double& seconds) {
         when = baseTime + (int64_t)(r * period);
     }
     if (r <= lastRefresh) r = lastRefresh + 1;
-    if (!started) {
-        started = true;
-        zero = when;
-    } else
-        counters.missed += r - lastRefresh - 1;
+    if (started) counters.missed += r - lastRefresh - 1;
+    started = true;
     lastRefresh = r;
     refresh = r;
     seconds = (when - zero) / perSecond();
 }
 
-void Output::run(const Draw& drawFrame) {
+void Output::run(Drawing& drawing) {
     DWORD task = 0;
     HANDLE priority = AvSetMmThreadCharacteristicsW(L"Playback", &task);
+    if (timed) {
+        runTimed(drawing);
+        if (priority) AvRevertMmThreadCharacteristics(priority);
+        return;
+    }
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
 
     ComPtr<ID3D11Query> disjoint, begin, end;
@@ -198,11 +252,16 @@ void Output::run(const Draw& drawFrame) {
         if (!window) {
             Sleep(5);
             // nobody sees it, but the time goes on and the owner has to notice when to stop
-            const int64_t t = now();
-            if (!started) started = true, zero = t;
-            const double seconds = (t - zero) / perSecond();
-            lastRefresh = std::max(lastRefresh, (int64_t)std::llround(seconds * counters.refreshHz));
-            go = go && drawFrame(lastRefresh, seconds, nullptr, 0, 0);
+            const double seconds = secondsNow();
+            const int64_t refresh = std::max(lastRefresh, (int64_t)std::llround(seconds * counters.refreshHz));
+            started = true;
+            go = go && drawing.prepare(refresh, seconds);
+            if (go && refresh != lastRefresh && drawing.needed()) {
+                ContextLock g(device);
+                if (auto* target = hidden()) drawing.draw(target, counters.width, counters.height);
+                device.ctx->Flush();
+            }
+            lastRefresh = refresh;
             std::string ignored;
             if (first && revealed) first = false, show(ignored);
             continue;
@@ -225,6 +284,8 @@ void Output::run(const Draw& drawFrame) {
         int64_t refresh;
         double seconds;
         nextRefresh(refresh, seconds);
+        go = drawing.prepare(refresh, seconds) && go;
+        step(counters.prepareMs);
         {
             ContextLock g(device);
             step(counters.lockMs);
@@ -241,7 +302,7 @@ void Output::run(const Draw& drawFrame) {
                 device.ctx->Begin(disjoint.Get());
                 device.ctx->End(begin.Get());
             }
-            go = drawFrame(refresh, seconds, view.Get(), counters.width, counters.height) && go;
+            drawing.draw(view.Get(), counters.width, counters.height);
             if (measure) {
                 device.ctx->End(end.Get());
                 device.ctx->End(disjoint.Get());

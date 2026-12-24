@@ -143,6 +143,7 @@ void Link::run() {
                     }
                     std::lock_guard g(m);
                     if (!line.empty()) in.push_back({std::move(line), sender});
+                    if (HANDLE event = news) SetEvent(event);
                     line.clear();
                 }
             }

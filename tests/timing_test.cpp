@@ -91,6 +91,18 @@ int main() {
             const int64_t apart = together(50, hzA, hzB, phase, run++);
             CHECK(apart <= 1, "%.3f and %.3f Hz, started %.1f ms apart: up to %lld frames apart", hzA, hzB, phase * 1000, (long long)apart);
         }
+    // Joins 0.8 frames after the start with the first frame, then leads itself: it has to stay where it began.
+    {
+        FrameClock first(50, 50), second(50, 50);
+        second.startWith(0);
+        int64_t wrong = 0;
+        for (int64_t r = 0; r < 500; r++) {
+            const int64_t a = r < 10 ? first.frameFor(r, r / 50.0) : first.frameFor(r, r / 50.0, second.behind());
+            const int64_t b = r < 10 ? second.frameFor(r, r / 50.0 + 0.016, first.behind()) : second.frameFor(r, r / 50.0 + 0.016);
+            wrong += (a != r) + (b != r);
+        }
+        CHECK(wrong == 0, "%lld wrong frames after a late start", (long long)wrong);
+    }
     for (unsigned seed = 1; seed <= 20; seed++) {
         {
             Result r = play(50, 50, 750, -1, seed);

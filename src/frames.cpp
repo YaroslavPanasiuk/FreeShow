@@ -154,7 +154,7 @@ void Frames::run() {
             continue;
         }
         given++;
-        tell(json{{"type", "frame"}, {"id", stream.id}, {"slot", place}}.dump());
+        tell(json{{"type", "frame"}, {"id", stream.id}, {"slot", place}, {"memory", name}}.dump());
     }
     timeEndPeriod(1);
 }

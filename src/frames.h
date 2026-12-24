@@ -21,6 +21,7 @@ class Frames {
     std::string announcement(double fps) const; // where the pictures are
     // false: left out, because the reader or the graphics card is behind. The texture must be readable by a shader.
     bool take(ID3D11Texture2D* picture);
+    const std::string& memoryName() const { return name; }
     void done(int slot); // the reader has read it
     void allDone();      // the reader has gone, or a new one starts
 

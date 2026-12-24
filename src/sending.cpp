@@ -26,7 +26,7 @@ void Sending::want(const FramesMsg& wish, double screenHz) {
             next.push_back({w, FramePick(w.fps, screenHz)});
             next.back().opening = std::async(std::launch::async, [this, w] {
                 Opened o;
-                o.frames = Frames::create(device, w, [l = link.get()](const std::string& text) { l->send(text); }, o.error);
+                o.frames = Frames::create(device, w, [l = &link](const std::string& text) { l->send(text); }, o.error);
                 return o;
             });
             continue;
@@ -44,23 +44,19 @@ void Sending::want(const FramesMsg& wish, double screenHz) {
     streams = std::move(next);
 }
 
-void Sending::announce(const Stream& s) { link->send(s.frames->announcement(s.wish.fps)); }
+void Sending::announce(const Stream& s) { link.send(s.frames->announcement(s.wish.fps)); }
 
-void Sending::listen() {
-    Link::Line line;
-    while (link->next(line)) {
-        std::string wrong;
-        const auto message = parseMessage(line.text, wrong);
-        if (!message) error = wrong;
-        else if (std::holds_alternative<Hello>(*message)) {
-            // a new reader has nothing to give back
-            for (auto& s : streams)
-                if (s.frames) s.frames->allDone(), announce(s);
-        } else if (auto* d = std::get_if<FrameDoneMsg>(&*message)) {
-            for (auto& s : streams)
-                if (s.frames && s.wish.id == d->id) s.frames->done(d->slot);
-        }
-    }
+void Sending::newReader() {
+    for (auto& s : streams)
+        if (s.frames) s.frames->allDone(), announce(s);
+}
+
+void Sending::done(const FrameDoneMsg& d) {
+    for (auto& s : streams)
+        if (s.frames && s.wish.id == d.id && s.frames->memoryName() == d.memory) s.frames->done(d.slot);
+}
+
+void Sending::poll() {
     for (auto& s : streams) {
         if (!s.opening.valid() || s.opening.wait_for(0s) != std::future_status::ready) continue;
         Opened o = s.opening.get();
@@ -73,7 +69,7 @@ void Sending::listen() {
 void Sending::take(ID3D11RenderTargetView* target, int64_t refresh, double seconds, const Beat& video) {
     ComPtr<ID3D11Texture2D> picture;
     for (auto& s : streams) {
-        if (!s.pick.due(refresh, seconds, video) || !s.frames || !link->connected()) continue;
+        if (!s.pick.due(refresh, seconds, video) || !s.frames || !link.connected()) continue;
         if (!picture) {
             ComPtr<ID3D11Resource> resource;
             target->GetResource(&resource);
@@ -81,16 +77,6 @@ void Sending::take(ID3D11RenderTargetView* target, int64_t refresh, double secon
         }
         s.frames->take(picture.Get());
     }
-}
-
-ID3D11RenderTargetView* Sending::spare(int width, int height) {
-    D3D11_TEXTURE2D_DESC desc{};
-    if (spareTexture) spareTexture->GetDesc(&desc);
-    if ((int)desc.Width == width && (int)desc.Height == height) return spareView.Get();
-    desc = {(UINT)width, (UINT)height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    spareView.Reset();
-    if (FAILED(device.d3d->CreateTexture2D(&desc, nullptr, spareTexture.ReleaseAndGetAddressOf())) || FAILED(device.d3d->CreateRenderTargetView(spareTexture.Get(), nullptr, &spareView))) return nullptr;
-    return spareView.Get();
 }
 
 std::pair<int64_t, int64_t> Sending::counts() const {

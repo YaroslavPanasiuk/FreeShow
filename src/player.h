@@ -3,6 +3,8 @@
 #include "scene.h"
 #include "timing.h"
 #include <future>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -11,7 +13,7 @@ struct Opened {
     std::string error;
 };
 
-// Opening and closing files takes long, so what is no longer needed ends in the background.
+// Opening and closing files takes long, so what is no longer needed ends in the background. For several threads.
 class Closing {
   public:
     ~Closing();
@@ -20,6 +22,7 @@ class Closing {
     void add(std::future<Opened> opening);
 
   private:
+    std::mutex m;
     std::vector<std::future<void>> running;
 };
 
@@ -28,41 +31,92 @@ struct PlayerCounters {
     double behindSound = 0; // seconds, of the last video that is heard
 };
 
-// Plays one video and never makes the screen wait for the file or the decoder.
+class View;
+
+// Plays one video for all screens that show it, and never makes them wait for the file or the decoder. For several threads.
 class Player {
   public:
-    Player(Device& device, Closing& closing, PlayerCounters& counters, const LayerMsg& layer);
+    Player(Device& device, Closing& closing, const VideoMsg& video);
     ~Player();
     void clock(const ClockMsg& c);
-    // the frame for the picture that will be visible at this refresh; null until the first one is there
-    std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
-    Beat beat() const { return pace && !paused ? pace->beat() : Beat{}; }
-    void freeze(); // keeps the picture and gives the decoder back
-    bool decoding() const { return decoder || opening.valid(); }
-    bool takeStarted(); // once, when the first frame is on screen
-    std::string error;  // for the owner to take
+    bool takeError(std::string& text); // once
+    bool decoding() const;
+    DecoderStats stats() const;
 
-    DecoderStats stats() const { return decoder ? decoder->stats() : DecoderStats{}; }
+    const int id;
+    const std::string path;
 
   private:
+    friend class View;
+    // null until there is one
+    std::shared_ptr<VideoFrame> frameFor(View& v, int64_t refresh, double seconds, double refreshHz);
+    void join(View& v);
+    void leave(View& v);
     void seek(double at);
-    void followSound(double seconds);
+    void begin(double seconds, double refreshHz, int64_t frame);
+    const View* leader(const View& asking, double seconds) const;
+    void followSound(View& v, double seconds);
 
+    mutable std::mutex m;
     Closing& closing;
-    PlayerCounters& counters;
-    const std::string path;
+    std::vector<View*> views;
     std::future<Opened> opening;
     std::unique_ptr<Decoder> decoder;
     std::optional<Decoder::Start> later; // a jump that came before the file was open
-    std::shared_ptr<VideoFrame> held;
-    std::optional<FrameClock> pace;
+    std::shared_ptr<VideoFrame> newest;  // the furthest one that any screen shows
+    std::string error;
     bool paused, loop, sound;
     bool waiting = true;  // for the first frames after opening or a jump
-    bool restart = true;  // the pace starts anew with the frame "next"
-    bool started = false, told = false, failed = false;
-    int64_t zeroRefresh = 0, base = 0, next = 0, sinceCorrection = 0;
-    double zeroSeconds = 0;
+    bool restart = false; // after a pause the frames go on from "next"
+    bool failed = false;
+    // The frames count from "base" at the time "zero", the same for all screens. Each new start is a run of its own.
+    int64_t run = 0, jumps = 0, base = 0, next = 0, sinceCorrection = 0;
+    double zero = 0;
     // where FreeShow is, for videos with sound
     double soundTime = 0, soundAt = -1, soughtAt = -1e9;
     bool soundNew = false, correcting = false;
+};
+
+// One screen's eye on a video. Only for the thread of that screen.
+class View {
+  public:
+    View(std::shared_ptr<Player> player, Closing& closing, PlayerCounters& counters);
+    ~View();
+    View(const View&) = delete;
+    // the frame for the picture that will be visible at this refresh; null until the first one is there
+    std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
+    void turnTo(std::shared_ptr<Player> other); // the picture stays until the other video has one
+    void freeze() { turnTo(nullptr); }          // keeps the picture and lets the video go
+    const std::shared_ptr<Player>& video() const { return player; }
+    Beat beat() const { return rhythm; }
+    bool takeStarted(); // once, when the first frame is on this screen
+
+  private:
+    friend class Player;
+    std::shared_ptr<Player> player;
+    Closing& closing;
+    PlayerCounters& counters;
+    std::shared_ptr<VideoFrame> held;
+    bool told = false;
+    Beat rhythm;
+    // the player's notes about this screen
+    std::optional<FrameClock> pace;
+    int64_t run = -1, jump = -1, zeroRefresh = 0, next = -1;
+    double hz = 0, asked = -1e9;
+};
+
+// The videos that run, by FreeShow's numbers. Each is decoded once and ends with the last screen that shows it.
+class Videos {
+  public:
+    explicit Videos(Device& d) : device(d) {}
+    // for the layers of a scene: the ones that run already, and new ones
+    std::map<int, std::shared_ptr<Player>> players(const SceneMsg& s);
+    void clock(const ClockMsg& c);
+    int decoding();
+    Closing closing;
+
+  private:
+    Device& device;
+    std::mutex m;
+    std::map<int, std::weak_ptr<Player>> running;
 };
