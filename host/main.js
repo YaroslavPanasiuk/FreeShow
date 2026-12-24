@@ -1,5 +1,5 @@
 // Test page for the engine: draws lyrics in a hidden window and hands the pictures over.
-// electron host --engine=<fsengine.exe> --video=<file> [--display=\\.\DISPLAY1] [--gpu=auto] [--stats=<file>] [--max-seconds=600] [--log=<file>]
+// electron host --engine=<fsengine.exe> --video=<file> [--at=x,y: a point on the screen] [--gpu=auto] [--stats=<file>] [--max-seconds=600] [--log=<file>]
 const { app, BrowserWindow } = require("electron")
 const { spawn } = require("node:child_process")
 const net = require("node:net")
@@ -48,7 +48,7 @@ function sendText(texture) {
     const info = texture.textureInfo
     const id = ++seq
     held.set(id, { texture, timer: setTimeout(() => (log("no answer for text", id), release(id)), RELEASE_AFTER) })
-    link.write(JSON.stringify({ type: "text", seq: id, handle: info.handle.ntHandle.readBigUInt64LE().toString(16), width: info.codedSize.width, height: info.codedSize.height }) + "\n")
+    link.write(JSON.stringify({ type: "text", output: "main", seq: id, handle: info.handle.ntHandle.readBigUInt64LE().toString(16), width: info.codedSize.width, height: info.codedSize.height }) + "\n")
 }
 
 function connect() {
@@ -59,8 +59,10 @@ function connect() {
     socket.on("connect", () => {
         log("connected")
         link = socket
-        socket.write(JSON.stringify({ type: "hello", v: 1 }) + "\n")
-        socket.write(JSON.stringify({ type: "scene", layers: option("video", "") ? [{ id: 1, path: option("video", "") }] : [], fill: [0, 0, 0] }) + "\n")
+        socket.write(JSON.stringify({ type: "hello", v: 2 }) + "\n")
+        socket.write(JSON.stringify({ type: "outputs", outputs: [{ id: "main", at: option("at", "10,10").split(",").map(Number) }] }) + "\n")
+        const video = option("video", "")
+        socket.write(JSON.stringify({ type: "scene", output: "main", fill: [0, 0, 0], layers: video ? [{ id: 1, video: 1 }] : [], videos: video ? [{ id: 1, path: video }] : [] }) + "\n")
         page.webContents.invalidate() // a still page would send no picture
     })
     socket.on("data", (data) => {
@@ -84,7 +86,7 @@ function connect() {
 }
 
 function start() {
-    const args = ["--display", option("display", "\\\\.\\DISPLAY1"), "--pipe", pipe, "--gpu", option("gpu", "auto"), "--max-seconds", option("max-seconds", "600")]
+    const args = ["--at", option("at", "10,10"), "--pipe", pipe, "--gpu", option("gpu", "auto"), "--max-seconds", option("max-seconds", "600")]
     if (option("stats", "")) args.push("--stats", option("stats", ""))
     if (process.env.ENGINE_PICTURES) args.push("--pictures", process.env.ENGINE_PICTURES)
     engine = spawn(option("engine", path.join(__dirname, "../build/fsengine.exe")), args, { stdio: ["ignore", "pipe", "pipe"] })
