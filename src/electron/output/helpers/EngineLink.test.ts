@@ -2,8 +2,11 @@ import { PassThrough } from "node:stream"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { EngineLink } from "./EngineLink"
 
+const CLOCK = { time: 0, paused: false, loop: true, sound: false }
+const video = (path: string, id = 1, alpha = 1) => [{ id, path, alpha, ...CLOCK }]
+
 /** a stand-in for the engine: a pipe that is open only while the program runs */
-function setup({ alreadyRunning = false, starts = true, answers = true } = {}) {
+function setup({ alreadyRunning = false, starts = true, answers = true, clockOf = (_id: number) => CLOCK } = {}) {
     const sent: any[] = []
     const log: string[] = []
     const events = { connected: vi.fn(), lost: vi.fn(), shown: vi.fn(), playing: vi.fn(), failed: vi.fn(), log: (t: string) => log.push(t) }
@@ -31,7 +34,7 @@ function setup({ alreadyRunning = false, starts = true, answers = true } = {}) {
             return starts
         })
     }
-    const link = new EngineLink(io, events)
+    const link = new EngineLink(io, events, clockOf)
     const crash = () => {
         up = false
         socket.emit("close")
@@ -39,7 +42,7 @@ function setup({ alreadyRunning = false, starts = true, answers = true } = {}) {
     }
     const answer = (msg: any) => socket.emit("data", JSON.stringify(msg) + "\n")
     const texture = () => ({ release: vi.fn() })
-    return { link, sent, log, events, io, crash, answer, texture, types: () => sent.map((m) => m.type) }
+    return { socket: () => socket, link, sent, log, events, io, crash, answer, texture, types: () => sent.map((m) => m.type) }
 }
 
 describe("EngineLink", () => {
@@ -49,12 +52,12 @@ describe("EngineLink", () => {
 
     it("starts the program when nobody listens, then sends the scene", async () => {
         const t = setup()
-        t.link.setScene("C:/a.mp4", [1, 2, 3])
+        t.link.setScene(video("C:/a.mp4"), [1, 2, 3], 5)
         await wait(150)
         expect(t.io.launch).toHaveBeenCalledTimes(1)
         expect(t.sent).toEqual([
             { type: "hello", v: 1 },
-            { type: "scene", video: { path: "C:/a.mp4", startAt: 0 }, fill: [1, 2, 3] }
+            { type: "scene", at: 5, layers: video("C:/a.mp4"), fill: [1, 2, 3] }
         ])
         expect(t.events.connected).toHaveBeenCalledTimes(1)
     })
@@ -69,14 +72,14 @@ describe("EngineLink", () => {
     it("sends a scene only when it changed", async () => {
         const t = setup({ alreadyRunning: true })
         await wait(10)
-        t.link.setScene(null, [0, 0, 0])
-        t.link.setScene(null, [0, 0, 0])
+        t.link.setScene([], [0, 0, 0], 5)
+        t.link.setScene([], [0, 0, 0], 5)
         expect(t.types()).toEqual(["hello", "scene"])
     })
 
     it("starts it again after a crash and sends the scene again", async () => {
         const t = setup()
-        t.link.setScene("C:/a.mp4", [0, 0, 0])
+        t.link.setScene(video("C:/a.mp4"), [0, 0, 0], 5)
         await wait(150)
         t.crash()
         await wait(250)
@@ -125,7 +128,7 @@ describe("EngineLink", () => {
             await wait(150)
             const ended = vi.fn()
             void t.link.stop(new Promise((r) => setTimeout(r, readyAfter))).then(ended)
-            t.link.setScene("C:/other.mp4", [0, 0, 0])
+            t.link.setScene(video("C:/other.mp4"), [0, 0, 0], 5)
             await wait(Math.min(readyAfter, 1500) - 10)
             expect(t.types()).toEqual(["hello"])
             expect(ended).not.toHaveBeenCalled()
@@ -233,7 +236,7 @@ describe("EngineLink", () => {
     it("gives up when the engine cannot play a video, but not for other notices", async () => {
         const t = setup({ alreadyRunning: true })
         await wait(10)
-        t.link.setScene("C:/a.mov", [0, 0, 0])
+        t.link.setScene(video("C:/a.mov"), [0, 0, 0], 5)
         t.answer({ type: "error", what: "start", message: "a start time is not supported yet" })
         expect(t.events.failed).not.toHaveBeenCalled()
         t.answer({ type: "error", what: "video", message: "video format not supported: prores" })
@@ -256,7 +259,37 @@ describe("EngineLink", () => {
     it("reports when a video is on screen and ignores broken lines", async () => {
         const t = setup({ alreadyRunning: true })
         await wait(10)
-        t.answer({ type: "playing", path: "C:/a.mp4" })
-        expect(t.events.playing).toHaveBeenCalledWith("C:/a.mp4")
+        t.answer({ type: "playing", id: 4 })
+        expect(t.events.playing).toHaveBeenCalledWith(4)
+    })
+
+    it("sends opacities, but only the newest while the engine does not read", async () => {
+        const t = setup({ alreadyRunning: true })
+        t.link.setScene([...video("C:/a.mp4"), ...video("C:/b.mp4", 2, 0)], [0, 0, 0], 5)
+        await wait(10)
+        t.sent.length = 0
+        t.link.setAlpha(20, [[1, 0.9], [2, 0.1]])
+        expect(t.sent).toEqual([{ type: "alpha", at: 20, values: [[1, 0.9], [2, 0.1]] }])
+        Object.defineProperty(t.socket(), "writableNeedDrain", { value: true, configurable: true })
+        for (let i = 3; i < 9; i++) t.link.setAlpha(i * 10, [[2, i / 10]])
+        expect(t.sent).toHaveLength(1)
+        t.socket().emit("drain")
+        t.socket().emit("drain")
+        expect(t.sent.slice(1)).toEqual([{ type: "alpha", at: 80, values: [[2, 0.8]] }])
+    })
+
+    it("starts again with the present time and opacity", async () => {
+        let time = 1
+        const t = setup({ clockOf: () => ({ ...CLOCK, time, paused: time > 5 }) })
+        t.link.setScene(video("C:/a.mp4"), [0, 0, 0], 5)
+        await wait(150)
+        t.link.setAlpha(30, [[1, 0.4]])
+        time = 7
+        t.link.setClock(1, { ...CLOCK, time }, true)
+        expect(t.sent.at(-1)).toEqual({ type: "clock", id: 1, ...CLOCK, time: 7, jump: true })
+        t.sent.length = 0
+        t.crash()
+        await wait(250)
+        expect(t.sent[1]).toEqual({ type: "scene", at: 30, layers: [{ id: 1, path: "C:/a.mp4", alpha: 0.4, ...CLOCK, time: 7, paused: true }], fill: [0, 0, 0] })
     })
 })

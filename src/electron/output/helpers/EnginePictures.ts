@@ -51,8 +51,9 @@ type Want = { width: number; inFlight: number; waiting: EnginePicture | null }
 type Receiver = { send: (message: any) => void; wants: Map<string, Want> }
 
 export class EnginePictures {
-    /** the newest one */
-    last: EnginePicture | null = null
+    /** the newest one of every video on screen */
+    readonly last = new Map<string, EnginePicture>()
+    private paths: string[] = []
     private receivers = new Map<string, Receiver>()
     private width = 0
 
@@ -73,8 +74,20 @@ export class EnginePictures {
     }
 
     show(picture: EnginePicture) {
-        this.last = picture
+        // one may still arrive after its video has gone
+        if (this.paths.includes(picture.path)) this.last.set(picture.path, picture)
         for (const r of this.receivers.values()) this.post(r, picture)
+    }
+
+    /** the videos on screen */
+    setVideos(paths: string[]) {
+        this.paths = paths
+        for (const path of [...this.last.keys()]) if (!paths.includes(path)) this.last.delete(path)
+    }
+
+    /** a paused video sends no pictures; without this the pages would take the engine for lost and play the file */
+    alive() {
+        for (const r of this.receivers.values()) for (const path of r.wants.keys()) if (this.last.has(path)) r.send({ type: "alive", path })
     }
 
     private receive(r: Receiver, message: any) {
@@ -85,7 +98,8 @@ export class EnginePictures {
             if (want) want.width = message.width
             else {
                 r.wants.set(path, { width: message.width, inFlight: 0, waiting: null })
-                if (this.last) this.post(r, this.last)
+                const last = this.last.get(path)
+                if (last) this.post(r, last)
             }
         } else if (message.type === "stop") r.wants.delete(path)
         else if (message.type === "ack" && want) {

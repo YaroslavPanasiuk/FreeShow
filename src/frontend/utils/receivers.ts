@@ -200,7 +200,7 @@ export const receiveOUTPUTasOUTPUT: any = {
     },
     // this window draws a capture's frames instead of rendering the content
     PRESENT: ({ active }: { id: string; active: boolean }) => presenting.set(!!active),
-    ENGINE_SHOWS: ({ outputId, active, picture }: any) => engineShows.update((a) => ({ ...a, [outputId]: { active: !!active, picture: picture ? { ...picture, nv12: true } : null } })),
+    ENGINE_SHOWS: ({ outputId, active, pictures }: any) => engineShows.update((a) => ({ ...a, [outputId]: { active: !!active, pictures: (pictures || []).map((p: any) => ({ ...p, nv12: true })) } })),
     CLOSE_AD: () => closeAd.set(true),
     LANGUAGE: (a: any) => setLanguage(a),
     STYLES: (a: any) => styles.set(a),

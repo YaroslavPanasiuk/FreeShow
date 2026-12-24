@@ -16,6 +16,7 @@ const CONTROL = new Set([
     "TO_FRONT",
     "STREAM_LAYER",
     "MEDIA_LAYERS",
+    "MEDIA_ALPHA",
     "PREVIEW_SUBSCRIBE",
     "PREVIEW_UNSUBSCRIBE",
     "PREVIEW_SIZE",

@@ -393,7 +393,7 @@ export const capturedOutputs: Writable<{ [id: string]: boolean }> = writable({})
 // this output window draws the capture instead of rendering its content
 export const presenting: Writable<boolean> = writable(false)
 // outputs whose video is shown by the native engine, above this window; picture: the last one, when the engine has ended
-export const engineShows: Writable<{ [outputId: string]: { active: boolean; picture: (SharedFrame & { path: string }) | null } }> = writable({})
+export const engineShows: Writable<{ [outputId: string]: { active: boolean; pictures: (SharedFrame & { path: string })[] } }> = writable({})
 // shared renders: renderer output id -> member ids
 export const renderGroups: Writable<{ [rendererId: string]: string[] }> = writable({})
 export const outLocked: Writable<boolean> = writable(false) // false

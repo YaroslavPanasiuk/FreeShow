@@ -1,4 +1,5 @@
 import type { Duplex } from "node:stream"
+import type { LayerClock } from "./EngineClock"
 
 // Talks to the native output engine over its named pipe. No Electron in here, so it can be tested on its own.
 
@@ -16,11 +17,14 @@ export interface EngineEvents {
     /** its window is on screen with a complete picture */
     shown(): void
     /** the first frame of this video is on screen */
-    playing(path: string): void
+    playing(id: number): void
     /** the engine cannot be used; called once, nothing is sent afterwards */
     failed(reason: string): void
     log(text: string): void
 }
+/** a background video; layers are bottom to top */
+export type EngineLayer = LayerClock & { id: number; path: string; alpha: number }
+
 export interface EngineTexture {
     release(): void
 }
@@ -36,7 +40,8 @@ const STARTS_WINDOW_MS = 60_000
 
 export class EngineLink {
     private socket: Duplex | null = null
-    private scene = ""
+    private scene: { key: string; layers: EngineLayer[]; fill: number[]; at: number } | null = null
+    private alpha = "" // waits until the engine has read what came before
     private pictures = ""
     private seq = 0
     private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
@@ -49,16 +54,38 @@ export class EngineLink {
 
     constructor(
         private io: EngineIO,
-        private events: EngineEvents
+        private events: EngineEvents,
+        /** where FreeShow is now, for an engine that starts again */
+        private clockOf: (id: number) => LayerClock
     ) {
         this.connect()
     }
 
-    setScene(video: string | null, fill: number[]) {
-        const scene = JSON.stringify({ type: "scene", video: video ? { path: video, startAt: 0 } : null, fill })
-        if (scene === this.scene) return
-        this.scene = scene
-        this.write(scene)
+    /** at: when the page read the opacities, in ms */
+    setScene(layers: EngineLayer[], fill: number[], at: number) {
+        const key = JSON.stringify([layers.map((l) => [l.id, l.path, l.alpha]), fill])
+        if (key === this.scene?.key) return
+        this.scene = { key, layers, fill, at }
+        this.alpha = ""
+        this.writeScene()
+    }
+
+    /** opacities during a fade; only the newest ones matter */
+    setAlpha(at: number, values: [number, number][]) {
+        if (!this.scene) return
+        for (const [id, alpha] of values) {
+            const layer = this.scene.layers.find((l) => l.id === id)
+            if (layer) layer.alpha = alpha
+        }
+        this.scene.key = ""
+        this.scene.at = at
+        const line = JSON.stringify({ type: "alpha", at, values })
+        if (this.socket?.writableNeedDrain) this.alpha = line
+        else this.write(line)
+    }
+
+    setClock(id: number, clock: LayerClock, jump: boolean) {
+        this.write(JSON.stringify({ type: "clock", id, ...clock, jump }))
     }
 
     /** small copies of the video, this wide and at least so many ms apart */
@@ -114,6 +141,12 @@ export class EngineLink {
         this.events.failed(reason)
     }
 
+    private writeScene() {
+        if (!this.scene) return
+        const { layers, fill, at } = this.scene
+        this.write(JSON.stringify({ type: "scene", at, layers: layers.map((l) => ({ ...l, ...this.clockOf(l.id) })), fill }))
+    }
+
     private write(line: string) {
         this.socket?.write(line + "\n")
     }
@@ -131,9 +164,13 @@ export class EngineLink {
             this.socket = socket
             this.lostAt = Infinity
             this.write(JSON.stringify({ type: "hello", v: 1 }))
-            if (this.scene) this.write(this.scene)
+            this.writeScene()
             if (this.pictures) this.write(this.pictures)
             this.events.connected()
+        })
+        socket.on("drain", () => {
+            if (this.alpha && this.socket === socket) this.write(this.alpha)
+            this.alpha = ""
         })
         socket.on("data", (data: Buffer | string) => {
             const lines = (rest + data.toString()).split("\n")
@@ -185,7 +222,7 @@ export class EngineLink {
             if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card")
             else if (msg.error) this.events.log(`text refused: ${msg.error}`)
         } else if (msg.type === "shown") this.events.shown()
-        else if (msg.type === "playing") this.events.playing(msg.path)
+        else if (msg.type === "playing") this.events.playing(msg.id)
         else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
         else if (msg.type === "error") {
             this.events.log(`${msg.what}: ${msg.message}`)
@@ -207,6 +244,7 @@ export class EngineLink {
 
     private dropConnection() {
         this.socket = null
+        this.alpha = ""
         this.waiting?.texture.release()
         this.waiting = null
         for (const seq of [...this.held.keys()]) this.release(seq)

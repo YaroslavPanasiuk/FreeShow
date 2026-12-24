@@ -68,7 +68,7 @@
 
 {#key retryCount}
     {#if type === "video" && layered}
-        <MediaLayerSlot {outputId} {path} {mediaStyle} startAt={data.startAt || 0} on:loaded />
+        <MediaLayerSlot {outputId} {path} {mediaStyle} startAt={data.startAt || 0} {fadingOut} on:loaded />
     {:else if type === "video"}
         <div class="video">
             <Video {outputId} {path} syncPath={currentSyncPath || path} bind:video bind:videoData bind:videoTime startAt={data.startAt} {mediaStyle} {animationStyle} {mirror} {fadingOut} {pauseCenter} byEngine={byEngine && !path.startsWith("http")} on:loaded on:ended on:error={reload} />

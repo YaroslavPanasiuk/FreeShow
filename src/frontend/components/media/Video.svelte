@@ -133,7 +133,7 @@
         video.load()
     }
 
-    // The native engine shows this video above the window, so it is not played here. When the engine ends, its last picture stays until the video runs again.
+    // The native engine shows this video above the window, so it is not played here. Its last picture stands here, also when the engine ends, until the video runs again.
     let withEngine = false
     let resuming = false
     let still: SharedFrame | null = null
@@ -143,18 +143,23 @@
         if (active === withEngine) return
         withEngine = active
         resuming = !active
-        const picture = active ? null : $engineShows[outputId]?.picture
-        still = picture?.path === path ? picture : null
         if (!active) return
         freeVideo()
         // the parent listens only once this component exists
         void tick().then(loaded)
     }
+    $: if (byEngine || resuming) still = $engineShows[outputId]?.pictures.find((p) => p.path === path) || still
     $: if (stillCanvas && still) drawShared(stillCanvas, still)
     $: if (resuming) awaitFirstFrame(video)
-    function awaitFirstFrame(element: HTMLVideoElement | null) {
-        element?.requestVideoFrameCallback(() => {
+    const PLACE_WITHIN_MS = 1500
+    function awaitFirstFrame(element: HTMLVideoElement | null, since = Date.now()) {
+        element?.requestVideoFrameCallback((_now, frame) => {
             if (!resuming || element !== video) return
+            // the first frame of the file can come before the one it has to go on with
+            const state = $playingVideoState[`${syncPath || path}_${outputId}`]
+            let off = Math.abs(frame.mediaTime - (state?.currentTime ?? frame.mediaTime))
+            if (state?.loop && state.duration) off = Math.min(off, Math.abs(state.duration - off))
+            if (off > 0.5 && Date.now() - since < PLACE_WITHIN_MS) return awaitFirstFrame(element, since)
             resuming = false
             still = null
             send(OUTPUT, ["ENGINE_WINDOW_PLAYS"], { outputId })
@@ -397,14 +402,14 @@
 </script>
 
 <div bind:this={container} style="display: flex;width: 100%;height: 100%;place-content: center;{animationStyle}">
+    {#if still && sharedMode === "own"}
+        <canvas class="media" style="{mediaStyleString}position: absolute;top: 0;left: 0;" bind:this={stillCanvas} />
+    {/if}
     {#if cloneSource}
         <canvas class="media" style="width: 100%;height: 100%;filter: {mediaStyle.filter || ''};transform: scale({mediaStyle.flipped ? '-1' : '1'}, {mediaStyle.flippedY ? '-1' : '1'});" bind:this={cloneCanvas} />
     {:else if sharedMode === "shared"}
         <canvas class="media" style={mediaStyleString} bind:this={sharedCanvas} />
     {:else if videoSupported === true && sharedMode === "own" && !byEngine}
-        {#if still}
-            <canvas class="media" style="{mediaStyleString}position: absolute;top: 0;left: 0;" bind:this={stillCanvas} />
-        {/if}
         {#if mediaStyle.fit === "blur" && !perfectFit}
             <video class="media" style={mediaStyleBlurString} src={encodeFilePath(path)} bind:this={blurVideo} muted loop={videoData.loop} />
         {/if}

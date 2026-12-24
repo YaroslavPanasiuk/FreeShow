@@ -13,7 +13,7 @@ import { SharedFrames } from "./SharedFrames"
 
 // One hidden media window per shared background video, composited under each output page by the capture worker.
 
-type Layer = { path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; alpha: number }
+type Layer = { id: number; path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; leaving?: boolean; alpha: number }
 type Spec = { outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; width: number; height: number; clock: number | null }
 type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; size: string; ready: boolean }
 
@@ -26,8 +26,8 @@ export class MediaLayers {
     private static hooked = false
 
     /** layers are bottom to top */
-    static update(outputId: string, layers: Layer[], fill: number[]) {
-        if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill)
+    static update(outputId: string, layers: Layer[], fill: number[], at = 0) {
+        if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill, at)
         this.hook()
         if (STATS) console.info(`[MEDIA] ${outputId} shows ${layers.map((l) => `${path.basename(l.path)}@${l.alpha}`).join(", ") || "no media layer"}`)
         const size = OutputHelper.getOutput(outputId)?.intendedBounds
@@ -62,6 +62,7 @@ export class MediaLayers {
 
     /** media windows need the same playback state, media and styles as outputs */
     static broadcast(msg: Message) {
+        if (msg.channel === "PLAYING_VIDEO_STATE") Engine.playing(msg.data)
         for (const src of this.sources.values()) if (!src.win.isDestroyed()) src.win.webContents.send(OUTPUT, msg)
     }
 

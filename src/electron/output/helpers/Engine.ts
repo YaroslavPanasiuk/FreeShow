@@ -6,6 +6,7 @@ import path from "node:path"
 import { OUTPUT } from "../../../types/Channels"
 import { wait } from "../../utils/helpers"
 import { OutputHelper } from "../OutputHelper"
+import { EngineClock, type ClockLayer } from "./EngineClock"
 import { EngineLink } from "./EngineLink"
 import { EnginePictures, pictureReader } from "./EnginePictures"
 import { OutputLifecycle } from "./OutputLifecycle"
@@ -18,12 +19,13 @@ const PROGRAM = process.platform === "win32" ? process.env.FS_ENGINE || "" : ""
 const ALONE_SECONDS = 120 // without FreeShow the picture stays this long
 const PAUSE_MS = 500
 // without a preview only a last picture is needed, for the moment when the engine ends unexpectedly
-const LAST_PICTURE = { width: 640, every: 1000 }
+const LAST_PICTURE = { width: 640, every: 500 }
 const PREVIEW_EVERY_MS = 30
+const ALIVE_EVERY_MS = 500 // as an output window does (sharedFrames.ts)
 const VENDORS: { [id: number]: string } = { 0x10de: "nvidia", 0x8086: "intel", 0x1002: "amd" }
 
-type Layer = { path: string; mediaStyle?: any; startAt?: number }
-type Running = { id: string; link: EngineLink; video: string | null; display: Display; pictures: EnginePictures; shown: boolean; pictureSocket: net.Socket | null }
+type Layer = ClockLayer & { alpha: number }
+type Running = { id: string; link: EngineLink; clock: EngineClock; videos: string[]; alive: NodeJS.Timeout | null; display: Display; pictures: EnginePictures; told: number; shown: boolean; pictureSocket: net.Socket | null }
 
 export class Engine {
     private static running: Running | null = null
@@ -44,7 +46,7 @@ export class Engine {
     }
 
     static showsMedia(outputId: string) {
-        return this.active(outputId) && !!this.running?.video
+        return this.active(outputId) && !!this.running?.videos.length
     }
 
     /** the output is on screen; only an output filling a whole screen is taken over, and only one */
@@ -74,12 +76,15 @@ export class Engine {
         const area = screen.dipToScreenRect(null, display.bounds)
         const at = `${Math.round(area.x + area.width / 2)},${Math.round(area.y + area.height / 2)}`
         const pipe = `freeshow-engine-${outputId}`
+        const clock = new EngineClock(outputId)
+        clock.update(this.states)
         const link: EngineLink = new EngineLink(
             {
                 connect: () => net.connect(`\\\\.\\pipe\\${pipe}`),
                 launch: () => {
                     try {
-                        const p = spawn(PROGRAM, ["--at", at, "--pipe", pipe, "--gpu", this.gpu, "--max-seconds", process.env.FS_ENGINE_MAX_SECONDS || "0", "--alone-seconds", String(ALONE_SECONDS)], { stdio: ["ignore", "ignore", "pipe"] })
+                        const stats = process.env.FS_ENGINE_STATS ? ["--stats", process.env.FS_ENGINE_STATS] : []
+                        const p = spawn(PROGRAM, [...stats, "--at", at, "--pipe", pipe, "--gpu", this.gpu, "--max-seconds", process.env.FS_ENGINE_MAX_SECONDS || "0", "--alone-seconds", String(ALONE_SECONDS)], { stdio: ["ignore", "ignore", "pipe"] })
                         p.stderr?.on("data", (d) => this.log(String(d).trim()))
                         p.on("exit", (code) => link.exited(code))
                         p.on("error", (err) => {
@@ -105,17 +110,19 @@ export class Engine {
                     SharedFrames.refresh(outputId)
                 },
                 // the page waits for this before it lets the last background go
-                playing: () => this.tick(outputId),
+                playing: (id) => this.tick(outputId, id),
                 failed: (reason) => {
                     this.log(`not used any more: ${reason}`)
                     this.gaveUp = true
                     this.leave(outputId)
                 },
                 log: (text) => this.log(text)
-            }
+            },
+            (id) => clock.now(id)
         )
-        const run: Running = { id: outputId, link, video: null, display, pictures: new EnginePictures((width) => (width ? link.setPictures(width, PREVIEW_EVERY_MS) : link.setPictures(LAST_PICTURE.width, LAST_PICTURE.every))), shown: false, pictureSocket: null }
+        const run: Running = { id: outputId, link, clock, videos: [], alive: null, display, pictures: new EnginePictures((width) => (width ? link.setPictures(width, PREVIEW_EVERY_MS) : link.setPictures(LAST_PICTURE.width, LAST_PICTURE.every))), told: 0, shown: false, pictureSocket: null }
         this.running = run
+        run.alive = setInterval(() => run.shown && run.pictures.alive(), ALIVE_EVERY_MS)
         link.setPictures(LAST_PICTURE.width, LAST_PICTURE.every)
         this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
         // this page draws everything but the video; the window behind the engine goes on by itself
@@ -128,7 +135,13 @@ export class Engine {
         socket.on(
             "data",
             pictureReader(
-                (picture) => run.pictures.show(picture),
+                (picture) => {
+                    run.pictures.show(picture)
+                    // it waits behind the engine, so the screen is not black for a moment when the engine ends
+                    if (!run.shown || Date.now() - run.told < LAST_PICTURE.every) return
+                    run.told = Date.now()
+                    this.tellWindow(run)
+                },
                 () => socket.destroy(new Error("not a picture"))
             )
         )
@@ -145,11 +158,11 @@ export class Engine {
         if (this.running === run) SharedFrames.refresh(run.id)
     }
 
-    // the normal window plays no video while the engine shows it, and starts with the last picture when it has to go on
+    // the normal window plays no video while the engine shows it; the last picture stands there until it has to go on
     private static tellWindow(run: Running) {
         const window = OutputHelper.getOutput(run.id)?.window
         if (!window || window.isDestroyed()) return
-        window.webContents.send(OUTPUT, { channel: "ENGINE_SHOWS", data: { outputId: run.id, active: run.shown, picture: run.shown ? null : run.pictures.last } })
+        window.webContents.send(OUTPUT, { channel: "ENGINE_SHOWS", data: { outputId: run.id, active: run.shown, pictures: [...run.pictures.last.values()] } })
     }
 
     /** the normal window shows the first frame of its own video again */
@@ -162,22 +175,23 @@ export class Engine {
         return this.active(outputId) && this.running!.shown ? this.running!.pictures : null
     }
 
-    /** layers are bottom to top; the prototype shows the newest one at full opacity */
-    static scene(outputId: string, layers: Layer[], fill: number[]) {
+    /** layers are bottom to top; at: when the page read their opacity */
+    static scene(outputId: string, layers: Layer[], fill: number[], at: number) {
         const run = this.running
         if (!run || run.id !== outputId) return
-        const top = layers[layers.length - 1]
-        const style = top?.mediaStyle || {}
-        if (style.filter || style.flipped || style.flippedY || (style.speed && Number(style.speed) !== 1) || top?.startAt) this.log(`shown without its settings: ${path.basename(top.path)}`)
-        const video = top?.path || null
-        const same = video === run.video
-        run.video = video
-        run.link.setScene(video, fill)
+        for (const { path: file, mediaStyle: style = {} } of layers) {
+            if (style.filter || style.flipped || style.flippedY || (style.speed && Number(style.speed) !== 1)) this.log(`shown without its settings: ${path.basename(file)}`)
+        }
+        run.videos = layers.map((l) => l.path)
+        run.pictures.setVideos(run.videos)
+        run.link.setScene(
+            run.clock.layers(layers).map((l, i) => ({ ...l, alpha: layers[i].alpha })),
+            fill,
+            at
+        )
         // the window's page may have been loaded since
         if (run.shown) this.tellWindow(run)
         OutputLifecycle.updateRenderBackground(outputId)
-        // already on screen, so there will be no "playing"
-        if (same && video) this.tick(outputId)
     }
 
     static text(outputId: string, texture: { release: () => void }, handle: Buffer | null, width: number, height: number) {
@@ -194,7 +208,7 @@ export class Engine {
         this.newRequest(outputId)
         if (!this.active(outputId)) return
         const run = this.running!
-        const ready = staysVisible && run.shown && run.video ? new Promise<void>((resolve) => (this.videoReady = { outputId, resolve })) : undefined
+        const ready = staysVisible && run.shown && run.videos.length ? new Promise<void>((resolve) => (this.videoReady = { outputId, resolve })) : undefined
         const ended = run.link.stop(ready)
         this.leave(outputId, ended)
     }
@@ -210,16 +224,32 @@ export class Engine {
         if (!this.active(outputId)) return
         const run = this.running!
         this.running = null
+        if (run.alive) clearInterval(run.alive)
         this.lost(run)
         SharedFrames.refresh(outputId)
         this.stopping = ended.then(() => wait(PAUSE_MS))
         OutputLifecycle.destroyCaptureSurface(outputId)
     }
 
+    /** FreeShow's playing states, also while no engine runs, for the next one */
+    private static states: any = null
+    static playing(states: any) {
+        if (!PROGRAM) return
+        this.states = states
+        const run = this.running
+        if (!run) return
+        for (const { id, send, ...clock } of run.clock.update(states)) if (send !== "keep") run.link.setClock(id, clock, send === "jump")
+    }
+
+    /** opacities during a fade, read by the page at every refresh */
+    static alpha(outputId: string, at: number, values: [number, number][]) {
+        if (this.active(outputId)) this.running!.link.setAlpha(at, values)
+    }
+
     // only to the page that draws the text: the window behind has no media layers
-    private static tick(outputId: string) {
+    private static tick(outputId: string, slot: number) {
         const page = OutputHelper.getOutput(outputId)?.captureWindow
-        if (page && !page.isDestroyed()) page.webContents.send(OUTPUT, { channel: "MEDIA_TICK", data: { outputId } })
+        if (page && !page.isDestroyed()) page.webContents.send(OUTPUT, { channel: "MEDIA_TICK", data: { outputId, slot } })
     }
 
     // a text picture can only be handed over on the card FreeShow draws on

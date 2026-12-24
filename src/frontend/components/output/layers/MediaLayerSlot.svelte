@@ -3,13 +3,14 @@
     import { get } from "svelte/store"
     import { playingVideoState } from "../../../stores"
     import type { MediaStyle } from "../../../../types/Main"
-    import { addMediaSlot, removeMediaSlot, type MediaSlot } from "./mediaLayers"
+    import { addMediaSlot, nextSlotId, removeMediaSlot, report, type MediaSlot } from "./mediaLayers"
 
     // The capture worker draws the video here; a 1px canvas redrawn per source frame keeps the page painting.
     export let outputId: string
     export let path: string
     export let mediaStyle: MediaStyle = {}
     export let startAt = 0
+    export let fadingOut = false
 
     const dispatch = createEventDispatcher()
     let el: HTMLDivElement
@@ -33,10 +34,17 @@
         ctx.fillRect(0, 0, 1, 1)
     }
 
+    $: setLeaving(fadingOut)
+    function setLeaving(leaving: boolean) {
+        if (!slot || slot.leaving === leaving) return
+        slot.leaving = leaving
+        report(outputId)
+    }
+
     onMount(() => {
         const state = get(playingVideoState)[`${path}_${outputId}`]
         const clock = state && !state.paused ? Date.now() - (state.currentTime || 0) * 1000 : null
-        slot = { el, outputId, path, mediaStyle, startAt: startAt || 0, clock, onTick }
+        slot = { id: nextSlotId(), el, outputId, path, mediaStyle, startAt: startAt || 0, clock, leaving: fadingOut, onTick }
         addMediaSlot(slot)
     })
     onDestroy(() => {

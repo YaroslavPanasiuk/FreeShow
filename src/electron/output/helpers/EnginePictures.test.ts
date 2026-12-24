@@ -54,10 +54,11 @@ describe("EnginePictures", () => {
     function setup() {
         const widths: number[] = []
         const pictures = new EnginePictures((w) => widths.push(w))
+        pictures.setVideos(["v", "a", "b"])
         const receiver = (id: string) => {
             const sent: any[] = []
             const r = pictures.add(id, (m) => sent.push(m))
-            return { sent, tell: r, shown: () => sent.map((m) => new Uint8Array(m.data)[0]) }
+            return { sent, tell: r, shown: () => sent.filter((m) => m.type === "frame").map((m) => new Uint8Array(m.data)[0]) }
         }
         return { widths, pictures, receiver }
     }
@@ -104,6 +105,36 @@ describe("EnginePictures", () => {
         const a = t.receiver("a")
         a.tell({ type: "want", path: "v", width: 320 })
         expect(a.shown()).toEqual([1])
+    })
+
+    it("keeps the last picture of both videos of a crossfade, until they are gone", () => {
+        const t = setup()
+        t.pictures.show(picture("a", 1))
+        t.pictures.show(picture("b", 2))
+        t.pictures.show(picture("a", 3))
+        const r = t.receiver("r")
+        r.tell({ type: "want", path: "a", width: 320 })
+        r.tell({ type: "want", path: "b", width: 320 })
+        expect(r.shown()).toEqual([3, 2])
+        t.pictures.setVideos(["b"])
+        t.pictures.show(picture("a", 4))
+        expect([...t.pictures.last.keys()]).toEqual(["b"])
+    })
+
+    it("tells the pages about a standing picture, only about videos on screen", () => {
+        const t = setup()
+        const r = t.receiver("r")
+        r.tell({ type: "want", path: "a", width: 320 })
+        r.tell({ type: "want", path: "b", width: 320 })
+        t.pictures.alive()
+        expect(r.sent).toEqual([])
+        t.pictures.show(picture("a", 1))
+        t.pictures.alive()
+        t.pictures.alive()
+        expect(r.sent.slice(1)).toEqual([{ type: "alive", path: "a" }, { type: "alive", path: "a" }])
+        t.pictures.setVideos([])
+        t.pictures.alive()
+        expect(r.sent).toHaveLength(3)
     })
 
     it("ignores nonsense from a page", () => {

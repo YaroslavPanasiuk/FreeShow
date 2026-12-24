@@ -37,7 +37,8 @@ export class OutputHelper {
             TO_FRONT: (data: string) => OutputHelper.Bounds.moveToFront(data),
 
             STREAM_LAYER: (data: { id: string; active: boolean; source?: string; release?: boolean }) => OutputLifecycle.requestVideoLayer(data.id, !!data.active, data.source || "", !!data.release),
-            MEDIA_LAYERS: (data: { outputId: string; layers: any[]; fill: number[] }) => MediaLayers.update(data.outputId, data.layers || [], data.fill || [0, 0, 0]),
+            MEDIA_LAYERS: (data: { outputId: string; layers: any[]; fill: number[]; at: number }) => MediaLayers.update(data.outputId, data.layers || [], data.fill || [0, 0, 0], data.at),
+            MEDIA_ALPHA: (data: { outputId: string; at: number; values: [number, number][] }) => Engine.alpha(data.outputId, data.at, data.values),
             PREVIEW_SUBSCRIBE: (data: { id: string; subscriber?: string; width?: number }) => PreviewStream.subscribe(data.id, data.subscriber, data.width),
             PREVIEW_UNSUBSCRIBE: (data: { id: string; subscriber?: string }) => PreviewStream.unsubscribe(data.id, data.subscriber),
             PREVIEW_SIZE: (data: { id: string; subscriber: string; width: number }) => PreviewStream.setWidth(data.id, data.subscriber, data.width),
