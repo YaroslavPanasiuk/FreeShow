@@ -1,0 +1,286 @@
+#include "decoder.h"
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#pragma warning(push)
+#pragma warning(disable : 4244 4819)
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
+#include <libavutil/pixdesc.h>
+}
+#pragma warning(pop)
+
+namespace {
+constexpr size_t QUEUE = 6;
+
+std::string avText(int code) {
+    char text[AV_ERROR_MAX_STRING_SIZE] = {};
+    av_strerror(code, text, sizeof text);
+    return text;
+}
+
+void lockContext(void* p) { static_cast<ID3D11Multithread*>(p)->Enter(); }
+void unlockContext(void* p) { static_cast<ID3D11Multithread*>(p)->Leave(); }
+
+AVPixelFormat chooseD3D11(AVCodecContext*, const AVPixelFormat* formats) {
+    for (const AVPixelFormat* f = formats; *f != AV_PIX_FMT_NONE; f++)
+        if (*f == AV_PIX_FMT_D3D11) return *f;
+    return AV_PIX_FMT_NONE; // decoding on the processor is not part of the prototype
+}
+}
+
+struct Decoder::Impl {
+    Device& device;
+    AVFormatContext* format = nullptr;
+    AVCodecContext* codec = nullptr;
+    AVBufferRef* hw = nullptr;
+    AVPacket* packet = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    int stream = -1;
+    double timeBase = 0;
+    int64_t firstPts = 0;
+
+    mutable std::mutex m;
+    std::condition_variable changed;
+    std::deque<std::shared_ptr<VideoFrame>> queue;
+    std::vector<std::shared_ptr<VideoFrame>> pool;
+    std::shared_ptr<VideoFrame> current;
+    ClipInfo clip;
+    DecoderStats counters;
+    std::atomic<bool> stop{false};
+    std::thread thread;
+
+    explicit Impl(Device& d) : device(d) {}
+    ~Impl() {
+        stop = true;
+        changed.notify_all();
+        if (thread.joinable()) thread.join();
+        av_frame_free(&frame);
+        av_packet_free(&packet);
+        avcodec_free_context(&codec);
+        avformat_close_input(&format);
+        av_buffer_unref(&hw);
+    }
+
+    bool start(const std::wstring& path, std::string& error);
+    void run();
+    bool receive(bool& gotFrame);
+    std::shared_ptr<VideoFrame> takeTexture();
+    bool publish();
+    void fail(const std::string& why) {
+        std::lock_guard g(m);
+        if (counters.error.empty()) counters.error = why;
+        changed.notify_all();
+    }
+};
+
+bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
+    int r = avformat_open_input(&format, utf8(path).c_str(), nullptr, nullptr);
+    if (r < 0) return error = "cannot open the video: " + avText(r), false;
+    r = avformat_find_stream_info(format, nullptr);
+    if (r < 0) return error = "cannot read the video: " + avText(r), false;
+    const AVCodec* decoder = nullptr;
+    stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+    if (stream < 0 || !decoder) return error = "the file has no video", false;
+    AVStream* s = format->streams[stream];
+    for (unsigned i = 0; i < format->nb_streams; i++) format->streams[i]->discard = (int)i == stream ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+
+    const auto pixels = (AVPixelFormat)s->codecpar->format;
+    const char* pixelName = av_get_pix_fmt_name(pixels);
+    if (pixels != AV_PIX_FMT_YUV420P && pixels != AV_PIX_FMT_YUVJ420P && pixels != AV_PIX_FMT_NV12)
+        return error = std::string("video format not supported: ") + decoder->name + " " + (pixelName ? pixelName : "unknown"), false;
+    bool onCard = false;
+    for (int i = 0; const AVCodecHWConfig* c = avcodec_get_hw_config(decoder, i); i++)
+        if (c->device_type == AV_HWDEVICE_TYPE_D3D11VA && c->pix_fmt == AV_PIX_FMT_D3D11) onCard = true;
+    if (!onCard) return error = std::string("video format not supported by the graphics card: ") + decoder->name, false;
+
+    hw = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    if (!hw) return error = "out of memory", false;
+    auto* d3d = (AVD3D11VADeviceContext*)((AVHWDeviceContext*)hw->data)->hwctx;
+    // FFmpeg releases these when its context goes
+    device.d3d.Get()->AddRef();
+    d3d->device = device.d3d.Get();
+    d3d->lock = lockContext;
+    d3d->unlock = unlockContext;
+    d3d->lock_ctx = device.lock.Get();
+    r = av_hwdevice_ctx_init(hw);
+    if (r < 0) return error = "the graphics card cannot decode video: " + avText(r), false;
+
+    codec = avcodec_alloc_context3(decoder);
+    avcodec_parameters_to_context(codec, s->codecpar);
+    codec->pkt_timebase = s->time_base;
+    codec->hw_device_ctx = av_buffer_ref(hw);
+    codec->get_format = chooseD3D11;
+    codec->thread_count = 1; // the card does the work
+    r = avcodec_open2(codec, decoder, nullptr);
+    if (r < 0) return error = "cannot start the decoder: " + avText(r), false;
+
+    timeBase = av_q2d(s->time_base);
+    clip.width = s->codecpar->width;
+    clip.height = s->codecpar->height;
+    clip.fps = av_q2d(s->avg_frame_rate.num ? s->avg_frame_rate : s->r_frame_rate);
+    if (!(clip.fps > 0)) return error = "the video has no frame rate", false;
+    clip.frames = s->nb_frames > 0 ? s->nb_frames : std::llround(format->duration / (double)AV_TIME_BASE * clip.fps);
+    firstPts = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time;
+    thread = std::thread([this] { run(); });
+    return true;
+}
+
+// a texture nobody shows or waits for any more, or a new one
+std::shared_ptr<VideoFrame> Decoder::Impl::takeTexture() {
+    std::unique_lock g(m);
+    changed.wait(g, [&] { return stop || queue.size() < QUEUE; });
+    if (stop) return nullptr;
+    for (auto& f : pool)
+        if (f.use_count() == 1) return f;
+    return pool.emplace_back(std::make_shared<VideoFrame>());
+}
+
+bool Decoder::Impl::publish() {
+    auto* source = (ID3D11Texture2D*)frame->data[0];
+    const UINT slice = (UINT)(intptr_t)frame->data[1];
+    auto out = takeTexture();
+    if (!out) return false;
+
+    D3D11_TEXTURE2D_DESC from;
+    source->GetDesc(&from);
+    if (from.Format != DXGI_FORMAT_NV12) return fail("video format not supported: not 8-bit 4:2:0"), false;
+    D3D11_TEXTURE2D_DESC have{};
+    if (out->nv12) out->nv12->GetDesc(&have);
+    if (have.Width != from.Width || have.Height != from.Height) {
+        D3D11_TEXTURE2D_DESC desc{from.Width, from.Height, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        D3D11_SHADER_RESOURCE_VIEW_DESC y{DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
+        y.Texture2D.MipLevels = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC uv = y;
+        uv.Format = DXGI_FORMAT_R8G8_UNORM;
+        HRESULT hr = device.d3d->CreateTexture2D(&desc, nullptr, out->nv12.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(out->nv12.Get(), &y, out->luma.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(out->nv12.Get(), &uv, out->chroma.ReleaseAndGetAddressOf());
+        if (FAILED(hr)) return fail("no memory for a video frame: " + hresultText(hr)), false;
+    }
+    {
+        ContextLock g(device);
+        device.ctx->CopySubresourceRegion(out->nv12.Get(), 0, 0, 0, 0, source, slice, nullptr);
+        device.ctx->Flush();
+    }
+    out->width = frame->width;
+    out->height = frame->height;
+    out->fullRange = frame->color_range == AVCOL_RANGE_JPEG;
+    out->matrix = frame->colorspace == AVCOL_SPC_BT709                                                    ? Matrix::BT709
+                  : frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M ? Matrix::BT601
+                  : frame->height >= 720                                                                  ? Matrix::BT709
+                                                                                                          : Matrix::BT601;
+    std::lock_guard g(m);
+    // frames leave the decoder in display order, so counting them is exact also for clips with uneven times
+    out->index = counters.decoded++;
+    queue.push_back(out);
+    changed.notify_all();
+    return true;
+}
+
+bool Decoder::Impl::receive(bool& gotFrame) {
+    gotFrame = false;
+    int r = avcodec_receive_frame(codec, frame);
+    if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return true;
+    if (r < 0) return fail("decoding failed: " + avText(r)), false;
+    gotFrame = true;
+    if (frame->format != AV_PIX_FMT_D3D11) return fail("the graphics card did not decode this video"), false;
+    bool ok = publish();
+    av_frame_unref(frame);
+    return ok;
+}
+
+void Decoder::Impl::run() {
+    int64_t inThisLoop = 0, shift = 0, longest = 0;
+    int loops = 0;
+    while (!stop) {
+        int r = av_read_frame(format, packet);
+        if (r == AVERROR_EOF) {
+            if (!inThisLoop) return fail("the video holds no frames");
+            // go on from the start without resetting the decoder: the first picture is independent of the last ones
+            shift += longest;
+            if (!loops++) {
+                std::lock_guard g(m);
+                clip.frames = inThisLoop;
+            }
+            inThisLoop = 0;
+            r = av_seek_frame(format, stream, firstPts, AVSEEK_FLAG_BACKWARD);
+            if (r < 0) return fail("cannot go back to the start of the video: " + avText(r));
+            continue;
+        }
+        if (r < 0) return fail("cannot read the video: " + avText(r));
+        if (packet->stream_index != stream) {
+            av_packet_unref(packet);
+            continue;
+        }
+        inThisLoop++;
+        if (packet->pts != AV_NOPTS_VALUE) {
+            const int64_t length = packet->duration > 0 ? packet->duration : std::llround(1 / clip.fps / timeBase);
+            longest = std::max(longest, packet->pts - firstPts + length);
+            packet->pts += shift;
+        }
+        if (packet->dts != AV_NOPTS_VALUE) packet->dts += shift;
+        while (!stop) {
+            r = avcodec_send_packet(codec, packet);
+            if (r != AVERROR(EAGAIN)) break;
+            bool got;
+            if (!receive(got)) return;
+        }
+        av_packet_unref(packet);
+        if (r < 0 && r != AVERROR(EAGAIN)) return fail("decoding failed: " + avText(r));
+        for (bool got = true; got && !stop;)
+            if (!receive(got)) return;
+    }
+}
+
+Decoder::Decoder(std::unique_ptr<Impl> p) : impl(std::move(p)) {}
+Decoder::~Decoder() = default;
+
+std::unique_ptr<Decoder> Decoder::open(Device& device, const std::wstring& path, std::string& error) {
+    av_log_set_level(AV_LOG_FATAL);
+    auto p = std::make_unique<Impl>(device);
+    if (!p->start(path, error)) return nullptr;
+    return std::unique_ptr<Decoder>(new Decoder(std::move(p)));
+}
+
+std::shared_ptr<VideoFrame> Decoder::frameAt(int64_t index) {
+    std::lock_guard g(impl->m);
+    bool moved = false;
+    while (!impl->queue.empty() && impl->queue.front()->index <= index) {
+        impl->current = impl->queue.front();
+        impl->queue.pop_front();
+        moved = true;
+    }
+    if (moved) impl->changed.notify_all();
+    if (!impl->current || impl->current->index < index) impl->counters.starved++;
+    return impl->current;
+}
+
+std::shared_ptr<VideoFrame> Decoder::waitFor(int64_t index, int timeoutMs) {
+    {
+        std::unique_lock g(impl->m);
+        auto ready = [&] { return !impl->counters.error.empty() || (impl->current && impl->current->index >= index) || (!impl->queue.empty() && impl->queue.back()->index >= index); };
+        if (!impl->changed.wait_for(g, std::chrono::milliseconds(timeoutMs), ready)) return nullptr;
+    }
+    return frameAt(index);
+}
+
+ClipInfo Decoder::info() const {
+    std::lock_guard g(impl->m);
+    return impl->clip;
+}
+
+DecoderStats Decoder::stats() const {
+    std::lock_guard g(impl->m);
+    DecoderStats s = impl->counters;
+    s.queued = (int)impl->queue.size();
+    return s;
+}

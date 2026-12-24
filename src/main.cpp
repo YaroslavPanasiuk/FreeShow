@@ -1,0 +1,95 @@
+#include "link.h"
+#include "output.h"
+#include "player.h"
+#include "renderer.h"
+#include "scene.h"
+#include "textlayer.h"
+#include <cstdio>
+#include <map>
+
+// fsengine --display \\.\DISPLAY1 [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600]
+int wmain(int argc, wchar_t** argv) {
+    std::map<std::string, std::string> options{{"display", "\\\\.\\DISPLAY1"}, {"gpu", "auto"}, {"max-seconds", "600"}};
+    for (int i = 1; i + 1 < argc; i += 2) {
+        const std::string name = utf8(argv[i]);
+        if (name.rfind("--", 0) == 0) options[name.substr(2)] = utf8(argv[i + 1]);
+    }
+    const double maxSeconds = std::atof(options["max-seconds"].c_str());
+    std::string error;
+    const auto stop = [&](int code) {
+        std::fprintf(stderr, "fsengine: %s\n", error.c_str());
+        return code;
+    };
+
+    auto device = Device::create(options["gpu"], error, wide(options["display"]));
+    if (!device) return stop(2);
+    auto renderer = Renderer::create(*device, error);
+    if (!renderer) return stop(2);
+    std::unique_ptr<Link> link;
+    if (options.count("pipe")) {
+        link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart), error);
+        if (!link) return stop(3);
+    }
+    auto output = Output::open(*device, wide(options["display"]), error);
+    if (!output) return stop(4);
+
+    FILE* log = nullptr;
+    if (options.count("stats") && _wfopen_s(&log, wide(options["stats"]).c_str(), L"w")) return error = "cannot write the statistics file", stop(5);
+    std::printf("fsengine: %s, %dx%d at %.3f Hz\n", device->name.c_str(), output->stats().width, output->stats().height, output->refreshHz());
+    std::fflush(stdout);
+
+    Player player(*device);
+    TextLayer text(*device);
+    std::array<uint8_t, 3> fill{0, 0, 0};
+    if (options.count("file")) player.show(options["file"]);
+    const auto tell = [&](const std::string& what, const std::string& message) {
+        std::fprintf(stderr, "fsengine: %s: %s\n", what.c_str(), message.c_str());
+        if (link) link->send(errorText(what, message));
+    };
+
+    const ULONGLONG begun = GetTickCount64();
+    ULONGLONG logged = begun;
+    output->run([&](int64_t refresh, double seconds, ID3D11RenderTargetView* target, int width, int height) {
+        const ULONGLONG t = GetTickCount64();
+        if (maxSeconds > 0 && t - begun > maxSeconds * 1000) return false;
+        Link::Line line;
+        while (link && link->next(line)) {
+            auto message = parseMessage(line.text, error);
+            if (!message) {
+                tell("message", error);
+                continue;
+            }
+            if (std::holds_alternative<Quit>(*message)) return false;
+            if (auto* hello = std::get_if<Hello>(&*message); hello && hello->version != 1) tell("version", "this engine speaks version 1");
+            if (auto* scene = std::get_if<SceneMsg>(&*message)) {
+                fill = scene->fill;
+                if (scene->startAt != 0) tell("video", "a start time is not supported yet; playing from the start");
+                player.show(scene->video);
+            }
+            if (auto* picture = std::get_if<TextMsg>(&*message)) {
+                if (!text.take(line.sender, picture->handle, picture->seq, error)) {
+                    std::fprintf(stderr, "fsengine: text: %s\n", error.c_str());
+                    link->send(textDoneText(picture->seq, error));
+                }
+            }
+        }
+        if (link)
+            for (int64_t seq : text.finished()) link->send(textDoneText(seq, ""));
+
+        auto frame = player.frameFor(refresh, seconds, output->refreshHz());
+        if (target) renderer->draw(target, width, height, frame.get(), text.view(), fill);
+        if (player.takeError(error)) tell("video", error);
+
+        if (log && t - logged >= 1000) {
+            logged = t;
+            const OutputStats& o = output->stats();
+            const DecoderStats d = player.decoder().value_or(DecoderStats{});
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
+                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false");
+            std::fflush(log);
+        }
+        return true;
+    });
+    if (log) std::fclose(log);
+    return 0;
+}
