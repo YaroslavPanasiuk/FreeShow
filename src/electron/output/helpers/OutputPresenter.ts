@@ -3,6 +3,7 @@ import { SenderCapture } from "../../capture/SenderCapture"
 import { OUTPUT } from "../../../types/Channels"
 import { NdiSender } from "../../ndi/NdiSender"
 import { OutputHelper } from "../OutputHelper"
+import { SharedFrames } from "./SharedFrames"
 
 // Draws frames rendered elsewhere into an output's window, delivered by the capture worker over shared memory.
 export class OutputPresenter {
@@ -37,6 +38,7 @@ export class OutputPresenter {
         this.presenting.add(id)
         if (!window.isDestroyed()) window.webContents.send(OUTPUT, { channel: "PRESENT", data: { id, active: true } })
         this.wire(id)
+        SharedFrames.refresh(id)
     }
 
     static stop(id: string) {
@@ -45,6 +47,7 @@ export class OutputPresenter {
         const window = OutputHelper.getOutput(id)?.window
         if (window && !window.isDestroyed()) window.webContents.send(OUTPUT, { channel: "PRESENT", data: { id, active: false } })
         NdiSender.postToWorker({ type: "presentReset" })
+        SharedFrames.refresh(id)
     }
 
     // the worker asks once per target, so remember outputs wired before the socket or window exists

@@ -1,9 +1,12 @@
 <script lang="ts">
     import { createEventDispatcher, onDestroy, onMount } from "svelte"
     import type { MediaStyle } from "../../../types/Main"
-    import { currentWindow, media, playingVideoState, renderGroups } from "../../stores"
+    import { currentWindow, media, outputs, playingVideoState, renderGroups } from "../../stores"
     import { findGroupRendererId, getMirrorVideo, MirrorCloneDrawer, MirrorRegistration, mirrorRegistryTick, mirrorVideoKey } from "./video/mirrorVideoRegistry"
     import { enableSubtitle, encodeFilePath, isVideoSupported } from "../helpers/media"
+    import { sharedPictureWidth, type SharedFrame } from "./video/sharedFrames"
+    import { sharedFramesClient, sharedFramesSource } from "./video/sharedFramesLink"
+    import type { SharedFrameMode } from "./video/sharedFramesClient"
     import { SoftLoopSync } from "./video/softLoop"
     import { clampPlaybackRate, clearVideoSyncState, syncVideoToAudio, videoSync } from "./video/videoSync"
 
@@ -48,6 +51,90 @@
         loaded()
     } else cloneDrawer.stop()
     onDestroy(() => cloneDrawer.stop())
+
+    // the window that plays an output's video shares small pictures of it with the preview and stage displays (sharedFrames.ts)
+    $: isOwnOutput = $currentWindow === "media" || ($currentWindow === "output" && !!$outputs[outputId])
+    // a stage display shows another output
+    $: onStage = $currentWindow === "output" && !isOwnOutput
+    let unshare: (() => void) | null = null
+    $: shareVideo(isOwnOutput && !pauseCenter ? video : null, outputId, path)
+    function shareVideo(element: HTMLVideoElement | null, id: string, filePath: string) {
+        unshare?.()
+        unshare = element && id && filePath ? sharedFramesSource.register(id, filePath, element) : null
+    }
+    onDestroy(() => unshare?.())
+
+    // measured before useShared: a change made by a later reactive statement would not update an earlier one
+    $: watchWidth = mirror && (!$currentWindow || onStage)
+    let shownWidth = 0
+    let widthObserver: ResizeObserver | null = null
+    $: observeWidth(watchWidth ? container : null)
+    function observeWidth(element: HTMLDivElement | null) {
+        widthObserver?.disconnect()
+        widthObserver = null
+        if (!element) return
+        const measure = () => (shownWidth = element.getBoundingClientRect().width * (window.devicePixelRatio || 1))
+        measure()
+        widthObserver = new ResizeObserver(measure)
+        widthObserver.observe(element)
+    }
+    onDestroy(() => widthObserver?.disconnect())
+
+    $: sharedWidth = sharedPictureWidth(shownWidth, onStage)
+
+    // the preview and stage display show those pictures instead of decoding the file again; they need the file itself for effects that use two videos
+    $: canUseShared = watchWidth && !!outputId && !pauseCenter && !cloneSource && mediaStyle.fit !== "blur" && !(softLoopValue > 0 && videoData.loop)
+    $: useShared = canUseShared && sharedWidth > 0
+    // null while waiting for the first picture
+    let sharedMode: SharedFrameMode | null = "own"
+    let sharedFrame: SharedFrame | null = null
+    let sharedCanvas: HTMLCanvasElement | null = null
+    let unsubscribeShared: (() => void) | null = null
+    let sharedKey = ""
+    $: subscribeShared(useShared, outputId, path, sharedWidth)
+    function subscribeShared(use: boolean, id: string, filePath: string, width: number) {
+        const previous = unsubscribeShared
+        unsubscribeShared = null
+        if (use) {
+            const key = `${id}|${filePath}`
+            if (!previous || key !== sharedKey) {
+                sharedMode = null
+                sharedFrame = null
+            }
+            sharedKey = key
+            unsubscribeShared = sharedFramesClient.subscribe(id, filePath, width, { onMode: setSharedMode, onFrame: (frame) => (sharedFrame = frame) })
+        } else {
+            sharedMode = "own"
+            sharedFrame = null
+        }
+        // after the new one, so a new size keeps the link
+        previous?.()
+    }
+    onDestroy(() => unsubscribeShared?.())
+
+    function setSharedMode(mode: SharedFrameMode) {
+        if (mode === sharedMode) return
+        if (mode === "shared") {
+            // free the decoder now, not at GC
+            if (video) {
+                clearVideoSyncState(video)
+                video.pause()
+                video.removeAttribute("src")
+                video.load()
+            }
+            sharedMode = mode
+            loaded()
+        } else sharedMode = mode
+    }
+
+    $: if (sharedCanvas && sharedFrame) drawShared(sharedCanvas, sharedFrame)
+    function drawShared(canvas: HTMLCanvasElement, frame: SharedFrame) {
+        if (canvas.width !== frame.width || canvas.height !== frame.height) {
+            canvas.width = frame.width
+            canvas.height = frame.height
+        }
+        canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(frame.data), frame.width, frame.height), 0, 0)
+    }
 
     let isFadingOutState = false
     let unsubscribeSync: (() => void) | null = null
@@ -270,7 +357,9 @@
 <div bind:this={container} style="display: flex;width: 100%;height: 100%;place-content: center;{animationStyle}">
     {#if cloneSource}
         <canvas class="media" style="width: 100%;height: 100%;filter: {mediaStyle.filter || ''};transform: scale({mediaStyle.flipped ? '-1' : '1'}, {mediaStyle.flippedY ? '-1' : '1'});" bind:this={cloneCanvas} />
-    {:else if videoSupported === true}
+    {:else if sharedMode === "shared"}
+        <canvas class="media" style={mediaStyleString} bind:this={sharedCanvas} />
+    {:else if videoSupported === true && sharedMode === "own"}
         {#if mediaStyle.fit === "blur" && !perfectFit}
             <video class="media" style={mediaStyleBlurString} src={encodeFilePath(path)} bind:this={blurVideo} muted loop={videoData.loop} />
         {/if}

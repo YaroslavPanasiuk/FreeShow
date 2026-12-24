@@ -15,6 +15,7 @@ import { OutputRecording } from "../streaming/OutputRecording"
 import { MediaLayers } from "./helpers/MediaLayers"
 import type { Output as OutputData } from "./Output"
 import { RenderGroups } from "./helpers/RenderGroups"
+import { SharedFrames } from "./helpers/SharedFrames"
 
 export class OutputHelper {
     static receiveOutput(_e: Electron.IpcMainEvent, msg: Message) {
@@ -51,6 +52,7 @@ export class OutputHelper {
         }
 
         if (msg.channel === "MEDIA_SOURCE_READY") return MediaLayers.sourceReady(_e.sender)
+        if (msg.channel === "SHARED_FRAMES_CONNECT") return SharedFrames.connect(_e.sender, msg.data?.outputId)
         if (msg.channel === "RENDER_BUSY") return OutputHelper.Lifecycle.pageBusy(_e.sender, msg.data)
         if (msg.channel.includes("MAIN")) return toApp(OUTPUT, msg)
         if (msg.channel in outputResponses) return outputResponses[msg.channel as keyof typeof outputResponses](msg.data)
