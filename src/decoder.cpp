@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -32,11 +33,52 @@ std::string avText(int code) {
 void lockContext(void* p) { static_cast<ID3D11Multithread*>(p)->Enter(); }
 void unlockContext(void* p) { static_cast<ID3D11Multithread*>(p)->Leave(); }
 
-AVPixelFormat chooseD3D11(AVCodecContext*, const AVPixelFormat* formats) {
+// besides the frames kept for later: the one being decoded, the one being copied, and some that wait for their turn
+constexpr int MORE_FRAMES = 4;
+
+// FFmpeg reserves 16 frames whatever the video needs, in 4K 12 MB each
+void reserveFrames(AVCodecContext* c) {
+    AVBufferRef* frames = nullptr;
+    if (!c->hw_device_ctx || avcodec_get_hw_frames_parameters(c, c->hw_device_ctx, AV_PIX_FMT_D3D11, &frames) < 0) return;
+    auto* f = (AVHWFramesContext*)frames->data;
+    // some files state too low a level
+    const int kept = std::max({framesKept(c->codec_id, c->level, c->coded_width, c->coded_height), c->refs, c->has_b_frames});
+    f->initial_pool_size = std::min(f->initial_pool_size, kept + MORE_FRAMES);
+    if (av_hwframe_ctx_init(frames) < 0) {
+        av_buffer_unref(&frames); // FFmpeg makes its own
+        return;
+    }
+    av_buffer_unref(&c->hw_frames_ctx);
+    c->hw_frames_ctx = frames;
+}
+
+AVPixelFormat chooseD3D11(AVCodecContext* c, const AVPixelFormat* formats) {
     for (const AVPixelFormat* f = formats; *f != AV_PIX_FMT_NONE; f++)
-        if (*f == AV_PIX_FMT_D3D11) return *f;
+        if (*f == AV_PIX_FMT_D3D11) return reserveFrames(c), *f;
     return AV_PIX_FMT_NONE; // decoding on the processor is not part of the prototype
 }
+}
+
+int framesKept(int codec, int level, int width, int height) {
+    constexpr int MOST = 16;
+    const auto limit = [level](std::initializer_list<std::pair<int, int64_t>> table) {
+        for (auto& [upTo, value] : table)
+            if (level <= upTo) return value;
+        return int64_t{0};
+    };
+    if (level <= 0 || width <= 0 || height <= 0) return MOST;
+    if (codec == AV_CODEC_ID_H264) { // table A-1, in blocks of 16x16
+        const int64_t blocks = (int64_t)((width + 15) / 16) * ((height + 15) / 16);
+        const int64_t most = limit({{10, 396}, {11, 900}, {20, 2376}, {21, 4752}, {30, 8100}, {31, 18000}, {32, 20480}, {41, 32768}, {42, 34816}, {50, 110400}, {52, 184320}, {62, 696320}});
+        return most ? (int)std::clamp<int64_t>(most / blocks, 1, MOST) : MOST;
+    }
+    if (codec == AV_CODEC_ID_HEVC) { // tables A.8 and A.4.2, in pixels; the level is given times 30
+        const int64_t size = (int64_t)width * height;
+        const int64_t most = limit({{30, 36864}, {60, 122880}, {63, 245760}, {90, 552960}, {93, 983040}, {123, 2228224}, {156, 8912896}, {186, 35651584}});
+        if (!most || size > most) return MOST;
+        return size * 4 <= most ? 16 : size * 2 <= most ? 12 : size * 4 <= most * 3 ? 8 : 6;
+    }
+    return MOST;
 }
 
 // A frame as both sides see it: the decoder writes, the drawing side reads.

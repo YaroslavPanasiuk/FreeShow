@@ -28,6 +28,9 @@ struct DecoderStats {
     std::string error;   // set when decoding stopped
 };
 
+// How many decoded frames a video may need again later, by the limits of its level. codec: AV_CODEC_ID_H264 (27) or HEVC (173)
+int framesKept(int codec, int level, int width, int height);
+
 // Decodes one video on the graphics card, on its own thread, in an endless loop.
 class Decoder {
   public:

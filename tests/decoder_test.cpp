@@ -66,6 +66,34 @@ static void refuses(Device& d, const fs::path& file, const char* expect) {
     std::printf("  refused: %s\n", error.c_str());
 }
 
+// clips that keep many frames for later: every one has to arrive, over the loop too
+static void complete(Device& d, const fs::path& clip) {
+    std::string error;
+    auto dec = Decoder::open(d, clip.wstring(), error);
+    CHECK(dec, "%s: %s", clip.filename().string().c_str(), error.c_str());
+    for (int i = 0; dec && i < 230; i++) {
+        auto f = dec->waitFor(i, 3000);
+        CHECK(f && f->index == i, "%s, frame %d: %s", clip.filename().string().c_str(), i, dec->stats().error.c_str());
+        if (!f) break;
+    }
+}
+
+// MB of graphics memory while a clip plays
+static double memory(Device& d, const fs::path& clip) {
+    ComPtr<IDXGIAdapter3> adapter;
+    d.adapter.As(&adapter);
+    const auto now = [&] {
+        DXGI_QUERY_VIDEO_MEMORY_INFO m{};
+        adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m);
+        return m.CurrentUsage / 1048576.0;
+    };
+    const double before = now();
+    std::string error;
+    auto dec = Decoder::open(d, clip.wstring(), error);
+    CHECK(dec && dec->waitFor(60, 5000), "%s", error.c_str());
+    return now() - before;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
     std::string error;
@@ -108,6 +136,18 @@ int main(int argc, char** argv) {
             double fps = 1000 / std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
             CHECK(fps > 100, "4K decoding reaches only %.0f fps", fps);
             std::printf("  4K H.264: %.0f fps\n", fps);
+        }
+    }
+    if (argc > 3) {
+        for (const char* name : {"refs16.mp4", "refs16_level30.mp4", "hevc_ref8.mp4"}) complete(*d, fs::path(argv[3]) / name);
+        CHECK(framesKept(27, 52, 3840, 2160) == 5 && framesKept(27, 42, 1920, 1080) == 4 && framesKept(27, 31, 640, 360) == 16 && framesKept(27, 0, 640, 360) == 16, "H.264 limits");
+        CHECK(framesKept(173, 153, 3840, 2160) == 6 && framesKept(173, 153, 1920, 1080) == 16 && framesKept(173, 123, 1920, 1080) == 6 && framesKept(173, 0, 1920, 1080) == 16, "HEVC limits");
+    }
+    if (std::string(argv[1]) == "nvidia") {
+        for (const char* name : {"h264_2160p50.mp4", "hevc_2160p50.mp4"}) {
+            const double mb = memory(*d, fs::path(argv[2]) / name);
+            std::printf("  %s: %.0f MB read\n", name, mb);
+            CHECK(mb > 50 && mb < 300, "%s takes %.0f MB", name, mb);
         }
     }
     std::printf(failures ? "decoder: %d failures\n" : "decoder: all passed\n", failures);
