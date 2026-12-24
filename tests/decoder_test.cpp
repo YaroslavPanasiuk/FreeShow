@@ -16,8 +16,10 @@ static int readBarcode(Device& d, const VideoFrame& f, ComPtr<ID3D11Texture2D>& 
     if (!staging) {
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
+        desc.MiscFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        d.d3d->CreateTexture2D(&desc, nullptr, &staging);
+        CHECK(SUCCEEDED(d.d3d->CreateTexture2D(&desc, nullptr, &staging)), "no staging texture");
+        if (!staging) return -3;
     }
     const int block = f.width / 40;
     ContextLock g(d);

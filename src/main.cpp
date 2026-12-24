@@ -84,8 +84,9 @@ int wmain(int argc, wchar_t** argv) {
             logged = t;
             const OutputStats& o = output->stats();
             const DecoderStats d = player.decoder().value_or(DecoderStats{});
-            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
-                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false");
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
+                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", o.waitMs, o.lockMs, o.drawMs, o.presentMs);
+            output->resetLongest();
             std::fflush(log);
         }
         return true;

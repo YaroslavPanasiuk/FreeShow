@@ -51,12 +51,15 @@ std::unique_ptr<Device> Device::create(const std::string& gpu, std::string& erro
     }
     if (!chosen && gpu == "auto") chosen = onDisplay ? onDisplay : any;
     if (!chosen) return error = "no such graphics card: " + gpu, nullptr;
+    return createOn(chosen.Get(), error);
+}
 
+std::unique_ptr<Device> Device::createOn(IDXGIAdapter1* chosen, std::string& error) {
     auto d = std::make_unique<Device>();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    hr = D3D11CreateDevice(chosen.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, 2, D3D11_SDK_VERSION, &device, nullptr, &context);
+    HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, 2, D3D11_SDK_VERSION, &device, nullptr, &context);
     if (FAILED(hr)) return error = "Direct3D 11 could not start: " + hresultText(hr), nullptr;
     if (FAILED(device.As(&d->d3d)) || FAILED(context.As(&d->ctx)) || FAILED(context.As(&d->lock))) return error = "Direct3D 11.4 is not available", nullptr;
     d->lock->SetMultithreadProtected(TRUE);

@@ -21,6 +21,7 @@ extern "C" {
 
 namespace {
 constexpr size_t QUEUE = 6;
+constexpr size_t IN_USE = 3; // frames the drawing side may still be reading after it moved on
 
 std::string avText(int code) {
     char text[AV_ERROR_MAX_STRING_SIZE] = {};
@@ -38,8 +39,19 @@ AVPixelFormat chooseD3D11(AVCodecContext*, const AVPixelFormat* formats) {
 }
 }
 
+// A frame as both sides see it: the decoder writes, the drawing side reads.
+struct SharedFrame : VideoFrame {
+    ComPtr<ID3D11Texture2D> decoderSide;
+    uint64_t complete = 0; // value of the fence once the copy is done
+};
+
+// Decoding runs on a Direct3D device of its own. On one common device the NVIDIA driver lets drawing wait for decoding,
+// which made the screen miss 4 to 10 refreshes a second in 4K.
 struct Decoder::Impl {
-    Device& device;
+    Device& device; // the drawing side
+    std::unique_ptr<Device> own;
+    ComPtr<ID3D11Fence> fence, fenceSeen; // the same fence on the decoder's and on the drawing side
+    uint64_t fenceValue = 0;
     AVFormatContext* format = nullptr;
     AVCodecContext* codec = nullptr;
     AVBufferRef* hw = nullptr;
@@ -51,9 +63,9 @@ struct Decoder::Impl {
 
     mutable std::mutex m;
     std::condition_variable changed;
-    std::deque<std::shared_ptr<VideoFrame>> queue;
-    std::vector<std::shared_ptr<VideoFrame>> pool;
-    std::shared_ptr<VideoFrame> current;
+    std::deque<std::shared_ptr<SharedFrame>> queue, recent;
+    std::vector<std::shared_ptr<SharedFrame>> pool;
+    std::shared_ptr<SharedFrame> current;
     ClipInfo clip;
     DecoderStats counters;
     std::atomic<bool> stop{false};
@@ -74,7 +86,9 @@ struct Decoder::Impl {
     bool start(const std::wstring& path, std::string& error);
     void run();
     bool receive(bool& gotFrame);
-    std::shared_ptr<VideoFrame> takeTexture();
+    bool openSharing(std::string& error);
+    std::shared_ptr<SharedFrame> takeTexture();
+    HRESULT createTexture(SharedFrame& f, UINT width, UINT height);
     bool publish();
     void fail(const std::string& why) {
         std::lock_guard g(m);
@@ -82,6 +96,20 @@ struct Decoder::Impl {
         changed.notify_all();
     }
 };
+
+bool Decoder::Impl::openSharing(std::string& error) {
+    own = Device::createOn(device.adapter.Get(), error);
+    if (!own) return false;
+    D3D11_FEATURE_DATA_D3D11_OPTIONS4 can{};
+    if (FAILED(own->d3d->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS4, &can, sizeof can)) || !can.ExtendedNV12SharedTextureSupported) return error = "the graphics driver cannot share video frames", false;
+    HANDLE h = nullptr;
+    HRESULT hr = own->d3d->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence));
+    if (SUCCEEDED(hr)) hr = fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &h);
+    if (SUCCEEDED(hr)) hr = device.d3d->OpenSharedFence(h, IID_PPV_ARGS(&fenceSeen));
+    if (h) CloseHandle(h);
+    if (FAILED(hr)) return error = "the graphics driver cannot share a fence: " + hresultText(hr), false;
+    return true;
+}
 
 bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     int r = avformat_open_input(&format, utf8(path).c_str(), nullptr, nullptr);
@@ -103,15 +131,16 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
         if (c->device_type == AV_HWDEVICE_TYPE_D3D11VA && c->pix_fmt == AV_PIX_FMT_D3D11) onCard = true;
     if (!onCard) return error = std::string("video format not supported by the graphics card: ") + decoder->name, false;
 
+    if (!openSharing(error)) return false;
     hw = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
     if (!hw) return error = "out of memory", false;
     auto* d3d = (AVD3D11VADeviceContext*)((AVHWDeviceContext*)hw->data)->hwctx;
     // FFmpeg releases these when its context goes
-    device.d3d.Get()->AddRef();
-    d3d->device = device.d3d.Get();
+    own->d3d.Get()->AddRef();
+    d3d->device = own->d3d.Get();
     d3d->lock = lockContext;
     d3d->unlock = unlockContext;
-    d3d->lock_ctx = device.lock.Get();
+    d3d->lock_ctx = own->lock.Get();
     r = av_hwdevice_ctx_init(hw);
     if (r < 0) return error = "the graphics card cannot decode video: " + avText(r), false;
 
@@ -136,13 +165,31 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
 }
 
 // a texture nobody shows or waits for any more, or a new one
-std::shared_ptr<VideoFrame> Decoder::Impl::takeTexture() {
+std::shared_ptr<SharedFrame> Decoder::Impl::takeTexture() {
     std::unique_lock g(m);
     changed.wait(g, [&] { return stop || queue.size() < QUEUE; });
     if (stop) return nullptr;
     for (auto& f : pool)
         if (f.use_count() == 1) return f;
-    return pool.emplace_back(std::make_shared<VideoFrame>());
+    return pool.emplace_back(std::make_shared<SharedFrame>());
+}
+
+HRESULT Decoder::Impl::createTexture(SharedFrame& f, UINT width, UINT height) {
+    D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC y{DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
+    y.Texture2D.MipLevels = 1;
+    D3D11_SHADER_RESOURCE_VIEW_DESC uv = y;
+    uv.Format = DXGI_FORMAT_R8G8_UNORM;
+    ComPtr<IDXGIResource1> shared;
+    HANDLE h = nullptr;
+    HRESULT hr = own->d3d->CreateTexture2D(&desc, nullptr, f.decoderSide.ReleaseAndGetAddressOf());
+    if (SUCCEEDED(hr)) hr = f.decoderSide.As(&shared);
+    if (SUCCEEDED(hr)) hr = shared->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &h);
+    if (SUCCEEDED(hr)) hr = device.d3d->OpenSharedResource1(h, IID_PPV_ARGS(f.nv12.ReleaseAndGetAddressOf()));
+    if (h) CloseHandle(h);
+    if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(f.nv12.Get(), &y, f.luma.ReleaseAndGetAddressOf());
+    if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(f.nv12.Get(), &uv, f.chroma.ReleaseAndGetAddressOf());
+    return hr;
 }
 
 bool Decoder::Impl::publish() {
@@ -151,26 +198,20 @@ bool Decoder::Impl::publish() {
     auto out = takeTexture();
     if (!out) return false;
 
-    D3D11_TEXTURE2D_DESC from;
+    D3D11_TEXTURE2D_DESC from, have{};
     source->GetDesc(&from);
     if (from.Format != DXGI_FORMAT_NV12) return fail("video format not supported: not 8-bit 4:2:0"), false;
-    D3D11_TEXTURE2D_DESC have{};
-    if (out->nv12) out->nv12->GetDesc(&have);
+    if (out->decoderSide) out->decoderSide->GetDesc(&have);
     if (have.Width != from.Width || have.Height != from.Height) {
-        D3D11_TEXTURE2D_DESC desc{from.Width, from.Height, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-        D3D11_SHADER_RESOURCE_VIEW_DESC y{DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
-        y.Texture2D.MipLevels = 1;
-        D3D11_SHADER_RESOURCE_VIEW_DESC uv = y;
-        uv.Format = DXGI_FORMAT_R8G8_UNORM;
-        HRESULT hr = device.d3d->CreateTexture2D(&desc, nullptr, out->nv12.ReleaseAndGetAddressOf());
-        if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(out->nv12.Get(), &y, out->luma.ReleaseAndGetAddressOf());
-        if (SUCCEEDED(hr)) hr = device.d3d->CreateShaderResourceView(out->nv12.Get(), &uv, out->chroma.ReleaseAndGetAddressOf());
+        const HRESULT hr = createTexture(*out, from.Width, from.Height);
         if (FAILED(hr)) return fail("no memory for a video frame: " + hresultText(hr)), false;
     }
     {
-        ContextLock g(device);
-        device.ctx->CopySubresourceRegion(out->nv12.Get(), 0, 0, 0, 0, source, slice, nullptr);
-        device.ctx->Flush();
+        ContextLock g(*own);
+        own->ctx->CopySubresourceRegion(out->decoderSide.Get(), 0, 0, 0, 0, source, slice, nullptr);
+        out->complete = ++fenceValue;
+        own->ctx->Signal(fence.Get(), out->complete);
+        own->ctx->Flush();
     }
     out->width = frame->width;
     out->height = frame->height;
@@ -255,7 +296,11 @@ std::unique_ptr<Decoder> Decoder::open(Device& device, const std::wstring& path,
 std::shared_ptr<VideoFrame> Decoder::frameAt(int64_t index) {
     std::lock_guard g(impl->m);
     bool moved = false;
-    while (!impl->queue.empty() && impl->queue.front()->index <= index) {
+    const uint64_t complete = impl->fenceSeen->GetCompletedValue();
+    while (!impl->queue.empty() && impl->queue.front()->index <= index && impl->queue.front()->complete <= complete) {
+        // the card may still be drawing the last ones, so the decoder must not write into them yet
+        if (impl->current) impl->recent.push_back(impl->current);
+        if (impl->recent.size() > IN_USE) impl->recent.pop_front();
         impl->current = impl->queue.front();
         impl->queue.pop_front();
         moved = true;
@@ -271,8 +316,8 @@ std::shared_ptr<VideoFrame> Decoder::waitFor(int64_t index, int timeoutMs) {
         auto f = frameAt(index); // also lets the earlier frames go, so the decoder can move on
         if (f && f->index >= index) return f;
         std::unique_lock g(impl->m);
-        const bool more = impl->changed.wait_until(g, until, [&] { return !impl->counters.error.empty() || !impl->queue.empty(); });
-        if (!more || (impl->queue.empty() && !impl->counters.error.empty())) return nullptr;
+        if (std::chrono::steady_clock::now() > until || (impl->queue.empty() && !impl->counters.error.empty())) return nullptr;
+        impl->changed.wait_for(g, std::chrono::milliseconds(1)); // the card finishes a frame without telling us
     }
 }
 

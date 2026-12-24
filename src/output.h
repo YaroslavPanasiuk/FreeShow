@@ -10,6 +10,8 @@ struct OutputStats {
     double refreshHz = 0;
     bool exactTiming = false; // the screen reports its refreshes; otherwise they are estimated
     int width = 0, height = 0;
+    // longest step since the owner last set them to 0, in ms
+    double waitMs = 0, lockMs = 0, drawMs = 0, presentMs = 0;
 };
 
 // A borderless window that fills one screen and shows a new picture at every refresh.
@@ -24,6 +26,7 @@ class Output {
 
     double refreshHz() const { return counters.refreshHz; }
     const OutputStats& stats() const { return counters; }
+    void resetLongest() { counters.waitMs = counters.lockMs = counters.drawMs = counters.presentMs = 0; }
 
   private:
     Output(Device& d, std::wstring name) : device(d), display(std::move(name)) {}

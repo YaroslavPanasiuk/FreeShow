@@ -21,6 +21,7 @@ struct Device {
     LUID luid{};
 
     // gpu: auto (first NVIDIA card, else the one driving the display), nvidia, intel, amd
+    static std::unique_ptr<Device> createOn(IDXGIAdapter1* adapter, std::string& error);
     static std::unique_ptr<Device> create(const std::string& gpu, std::string& error, const std::wstring& display = L"");
 };
 

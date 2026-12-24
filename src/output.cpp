@@ -196,7 +196,14 @@ void Output::run(const Draw& drawFrame) {
             go = go && drawFrame(lastRefresh, lastRefresh / counters.refreshHz, nullptr, 0, 0);
             continue;
         }
+        int64_t mark = now();
+        const auto step = [&mark](double& longest) {
+            const int64_t t = now();
+            longest = std::max(longest, (t - mark) * 1000.0 / perSecond());
+            mark = t;
+        };
         if (WaitForSingleObjectEx(ready, 200, FALSE) != WAIT_OBJECT_0) continue;
+        step(counters.waitMs);
 
         ComPtr<ID3D11Texture2D> back;
         view.Reset();
@@ -209,6 +216,7 @@ void Output::run(const Draw& drawFrame) {
         nextRefresh(refresh, seconds);
         {
             ContextLock g(device);
+            step(counters.lockMs);
             if (measuring) {
                 D3D11_QUERY_DATA_TIMESTAMP_DISJOINT rate;
                 UINT64 a, b;
@@ -229,9 +237,11 @@ void Output::run(const Draw& drawFrame) {
                 measuring = true;
             }
         }
+        step(counters.drawMs);
         view.Reset();
         back.Reset();
         const HRESULT hr = chain->Present(1, 0);
+        step(counters.presentMs);
         if (FAILED(hr)) hide(); // tried again within a second
         counters.refreshes++;
     }
