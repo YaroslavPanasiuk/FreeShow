@@ -393,6 +393,8 @@ export const capturedOutputs: Writable<{ [id: string]: boolean }> = writable({})
 // this output window draws the capture instead of rendering its content
 export const presenting: Writable<boolean> = writable(false)
 // outputs whose video is shown by the native engine, above this window; pictures: the last one of each video
+/** outputs whose NDI pictures come from the native engine, not from a capture */
+export const engineSends: Writable<string[]> = writable([])
 export const engineShows: Writable<{ [outputId: string]: { active: boolean; pictures: (SharedFrame & { path: string })[] } }> = writable({})
 // shared renders: renderer output id -> member ids
 export const renderGroups: Writable<{ [rendererId: string]: string[] }> = writable({})

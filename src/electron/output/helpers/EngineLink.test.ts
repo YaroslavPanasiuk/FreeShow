@@ -292,4 +292,28 @@ describe("EngineLink", () => {
         await wait(250)
         expect(t.sent[1]).toEqual({ type: "scene", at: 30, layers: [{ id: 1, path: "C:/a.mp4", alpha: 0.4, ...CLOCK, time: 7, paused: true }], fill: [0, 0, 0] })
     })
+
+    it("tells every new engine which outputs need finished pictures", async () => {
+        const t = setup()
+        t.link.setScene(video("C:/a.mp4"), [0, 0, 0], 1)
+        const streams = [{ id: "main", width: 1920, height: 1080, fps: 50 }]
+        t.link.setStreams(streams)
+        await wait(150)
+        const wishes = () => t.sent.filter((m) => m.type === "frames").map((m) => m.streams)
+        expect(wishes()).toEqual([streams])
+        t.link.setStreams([...streams])
+        expect(wishes()).toHaveLength(1)
+        t.crash()
+        await wait(500)
+        expect(wishes()).toEqual([streams, streams])
+        t.link.setStreams([])
+        expect(wishes()).toEqual([streams, streams, []])
+    })
+
+    it("says nothing about finished pictures when nobody needs them", async () => {
+        const t = setup()
+        t.link.setStreams([])
+        await wait(150)
+        expect(t.types()).not.toContain("frames")
+    })
 })

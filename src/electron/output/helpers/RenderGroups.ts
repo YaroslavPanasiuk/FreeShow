@@ -18,6 +18,7 @@ export class RenderGroups {
     private static renderable = new Set<string>()
     // id -> the id whose page it shows (itself when it renders its own)
     private static renderer = new Map<string, string>()
+    private static leader: { id: string; takes: (id: string) => boolean } | null = null
     // registration order, so renderer choice is stable
     private static order: string[] = []
 
@@ -79,6 +80,17 @@ export class RenderGroups {
         this.order = this.order.filter((o) => o !== id)
         const had = this.renderer.delete(id)
         if (had) this.recompute()
+    }
+
+    /** this output's page always renders for its group; "takes" tells which outputs it can serve, the others group without it */
+    static setLeader(id: string | null, takes: (id: string) => boolean = () => true) {
+        this.leader = id === null ? null : { id, takes }
+        this.recompute()
+    }
+
+    /** what the leader can serve has changed */
+    static recheck() {
+        if (this.leader) this.recompute()
     }
 
     /** outputs missing from the map render alone */
@@ -148,9 +160,12 @@ export class RenderGroups {
         const next = new Map<string, string>()
 
         const buckets = new Map<string, string[]>()
+        const leader = this.leader
+        const leaderKey = leader && this.groupKey(leader.id)
         for (const id of this.order) {
             if (!this.classes.has(id)) continue
-            const key = this.groupKey(id)
+            let key = this.groupKey(id)
+            if (leader && key !== null && key === leaderKey && id !== leader.id && !leader.takes(id)) key += "\nwithout the leader"
             if (key === null) {
                 next.set(id, id)
                 continue
@@ -172,16 +187,18 @@ export class RenderGroups {
                     chosen = r
                 }
             }
+            const leads = !!leader && ids.includes(leader.id)
+            if (leads) next.set((chosen = leader.id), leader.id)
             // join only once both pages are still and equal; signatures can match before a page applies the change
             for (const m of ids) {
                 const showingOwn = (prev.get(m) ?? m) === m
-                if (!showingOwn) continue
+                if (!showingOwn || (leads && m === chosen)) continue
                 next.set(m, this.showsSame(m, chosen) ? chosen : m)
             }
             // a follower stays while its page still renders for itself, else moves to the chosen page
             for (const m of ids) {
                 const was = prev.get(m) ?? m
-                if (was === m) continue
+                if (was === m || (leads && m === chosen)) continue
                 next.set(m, ids.includes(was) && next.get(was) === was ? was : chosen)
             }
         }

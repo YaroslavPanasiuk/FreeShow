@@ -38,8 +38,13 @@ export class EngineFrames<B extends { buf: Buffer }> {
         private events: EngineFramesEvents<B>
     ) {}
 
-    /** stays connected to this pipe, also when another engine takes over */
-    connect(pipe: string) {
+    /** stays connected to this pipe, also when another engine takes over; ids: the outputs that get pictures from it */
+    connect(pipe: string, ids: string[]) {
+        for (const [id, ring] of [...this.rings]) {
+            if (ids.includes(id)) continue
+            this.rings.delete(id)
+            this.free(ring)
+        }
         if (pipe === this.pipe) return
         this.disconnect()
         this.pipe = pipe

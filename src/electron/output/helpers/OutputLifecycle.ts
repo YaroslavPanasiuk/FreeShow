@@ -20,6 +20,7 @@ import { ruleViolation } from "../../utils/ruleCheck"
 import { outputOptions } from "../../utils/windowOptions"
 import { OutputHelper } from "../OutputHelper"
 import { Engine } from "./Engine"
+import { Handover } from "./Handover"
 import { MediaLayers } from "./MediaLayers"
 import { setOutputAlwaysOnTop, useOutputPanel } from "./OutputAlwaysOnTop"
 import { OutputPresenter } from "./OutputPresenter"
@@ -186,6 +187,22 @@ export class OutputLifecycle {
         }
     }
 
+    static readonly handover = new Handover((id) => {
+        Engine.left(id)
+        this.requestRepaint(id)
+    })
+    private static readonly loadedPages = new WeakSet<Electron.WebContents>()
+
+    /** its page draws everything again, for its captures and for the outputs that share it */
+    static engineLeft(id: string, showsVideo: boolean) {
+        const output = OutputHelper.getOutput(id)
+        if (!output?.window || output.window.isDestroyed()) return
+        const page = () => OutputHelper.getOutput(id)?.captureWindow
+        this.handover.hold(id, () => !page() || (this.loadedPages.has(page()!.webContents) && (!showsVideo || MediaLayers.showsMedia(id)) && MediaLayers.complete(id)))
+        if (Object.values(output.captureOptions?.options || {}).some(Boolean)) CaptureHelper.Lifecycle.startCapture(id)
+        else if (RenderGroups.isRegistered(id)) this.updateDisplayedSharing(id)
+    }
+
     // the send size follows this output; the render size follows its class
     static boundsChanged(data: { id: string; bounds: Rectangle }) {
         OutputHelper.Bounds.updateBounds(data)
@@ -196,10 +213,12 @@ export class OutputLifecycle {
         if (output.invisible) output.sendSize = { width: data.bounds.width, height: data.bounds.height }
         RenderGroups.updateConfig(data.id, { ...config, bounds: data.bounds })
         this.fitClass(data.id)
+        Engine.updateStreams()
     }
 
     // only the render page counts; a window drawing captured frames animates nothing itself
-    static pageBusy(sender: Electron.WebContents, data: { id: string; busy: boolean; dom?: string; seq?: number }) {
+    static pageBusy(sender: Electron.WebContents, data: { id: string; busy: boolean; dom?: string; seq?: number; loaded?: boolean }) {
+        if (data?.loaded) this.loadedPages.add(sender)
         const output = data?.id ? OutputHelper.getOutput(data.id) : null
         if (!output || OutputHelper.renderWindow(output)?.webContents !== sender) return
         const settled = RenderGroups.isBusy(data.id) && !data.busy
@@ -224,6 +243,7 @@ export class OutputLifecycle {
             CaptureHelper.updateRenderRate(id)
             if (RenderGroups.isRenderer(id)) this.requestRepaint(id)
         }
+        Engine.groupsChanged(changes.map((c) => c.id))
     }
 
     /*
@@ -406,7 +426,9 @@ export class OutputLifecycle {
             window.webContents.once("did-finish-load", () => {
                 if (window.isDestroyed()) return
                 window.webContents.once("paint", () => {
-                    if (!window.isDestroyed() && output.captureWindow === window) OutputPresenter.start(id, output.window)
+                    this.handover.when(id, () => {
+                        if (!window.isDestroyed() && output.captureWindow === window) OutputPresenter.start(id, output.window)
+                    })
                 })
                 this.requestRepaint(id)
             })
@@ -1361,6 +1383,7 @@ export class OutputLifecycle {
             const height = info.codedSize.height
             const handle = this.getTextureHandle(info)
             if (Engine.active(id)) return Engine.text(id, { release: () => releaseTex(tex) }, handle, width, height)
+            if (this.handover.has(id)) return releaseTex(tex)
             const requestedFormat = CaptureHelper.Transmitter.getReadbackFormat(id, { width, height })
 
             // an output showing another page keeps its own page current but never reads it
@@ -1556,7 +1579,8 @@ export class OutputLifecycle {
     }
 
     static async removeOutput(id: string, reopen: Output | null = null) {
-        Engine.stop(id)
+        Engine.stop(id, { closing: true })
+        this.handover.end(id)
         this.clearPendingCaptureStart(id)
 
         // followers move at once; the remaining class shrinks to its new largest size

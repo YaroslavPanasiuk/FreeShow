@@ -82,12 +82,12 @@
         if (!outputId || !rootEl) return
         // a canvas drawn every frame (effects) is never still
         const busy = document.getAnimations().some((a) => a.playState === "running") || !!rootEl.querySelector("[data-animated]")
-        // markup without element ids (some random) or this output's id, which differ between identical pages
-        const dom = busy ? "" : contentHash(rootEl.innerHTML.replace(/ id="[^"]*"/g, "").split(outputId).join("~"))
-        const state = `${busy}|${dom}|${appliedSeq}`
+        // markup without element ids (some random), this output's id or the zoom that fits it into the page's size, which differ between identical pages
+        const dom = busy ? "" : contentHash(rootEl.innerHTML.replace(/ id="[^"]*"/g, "").replace(/zoom: ?[\d.]+/g, "").split(outputId).join("~"))
+        const state = `${busy}|${dom}|${appliedSeq}|${loaded}`
         if (state === reported) return
         reported = state
-        send(OUTPUT, ["RENDER_BUSY"], { id: outputId, busy, dom, seq: appliedSeq })
+        send(OUTPUT, ["RENDER_BUSY"], { id: outputId, busy, dom, seq: appliedSeq, loaded })
     }
     function contentHash(str: string): string {
         let h1 = 0xdeadbeef

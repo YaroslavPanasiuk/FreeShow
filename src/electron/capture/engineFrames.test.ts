@@ -62,7 +62,7 @@ describe("EngineFrames", () => {
 
     it("reads a picture completely before it gives the place back", async () => {
         const t = setup()
-        t.frames.connect("engine-frames")
+        t.frames.connect("engine-frames", ["main"])
         await wait(0)
         expect(t.said).toEqual([{ type: "hello", v: 1 }])
         t.state.instant = false
@@ -79,7 +79,7 @@ describe("EngineFrames", () => {
 
     it("keeps the pictures in order, one read at a time", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         t.state.instant = false
         await t.say(RING)
@@ -93,7 +93,7 @@ describe("EngineFrames", () => {
 
     it("gives a place back when reading fails", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         t.state.instant = false
         await t.say(RING)
@@ -106,7 +106,7 @@ describe("EngineFrames", () => {
 
     it("goes on after a read that could not even begin", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         await t.say(RING)
         vi.spyOn(t.io, "read").mockImplementationOnce(() => {
@@ -119,7 +119,7 @@ describe("EngineFrames", () => {
 
     it("changes to new memory and frees the old; a new rate keeps it", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         await t.say(RING)
         await t.say({ ...RING, fps: 1 })
@@ -134,7 +134,7 @@ describe("EngineFrames", () => {
 
     it("repeats the last picture when nothing new comes, until it is told to forget it", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         await t.say(RING)
         await wait(200)
@@ -154,7 +154,7 @@ describe("EngineFrames", () => {
 
     it("frees the memory when the engine is lost, goes on repeating and comes back to a new engine", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         await t.say(RING)
         await t.say({ type: "frame", id: "main", slot: 0 })
@@ -172,7 +172,7 @@ describe("EngineFrames", () => {
 
     it("a read that ends after the engine has gone gives no picture", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         t.state.instant = false
         await t.say(RING)
@@ -185,23 +185,23 @@ describe("EngineFrames", () => {
 
     it("disconnecting ends the attempts too", async () => {
         const t = setup({ up: false })
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(250)
         t.frames.disconnect()
         t.state.up = true
         await wait(1000)
         expect(t.seen).toEqual([])
-        t.frames.connect("f")
+        t.frames.connect("f", ["main"])
         await wait(0)
         expect(t.seen).toEqual(["connected f"])
-        t.frames.connect("f") // the same again changes nothing
+        t.frames.connect("f", ["main"]) // the same again changes nothing
         await wait(0)
         expect(t.seen).toEqual(["connected f"])
     })
 
     it("ignores what it cannot read", async () => {
         const t = setup()
-        t.frames.connect("e")
+        t.frames.connect("e", ["main"])
         await wait(0)
         t.socket().emit("data", "nonsense\n")
         t.io.map.mockImplementationOnce(() => {
@@ -211,5 +211,21 @@ describe("EngineFrames", () => {
         await t.say({ type: "frame", id: "main", slot: 0 })
         expect(t.reads).toHaveLength(0)
         expect(t.events.log).toHaveBeenCalled()
+    })
+
+    it("frees the memory of outputs that no longer get pictures, and repeats their last one", async () => {
+        const t = setup()
+        t.frames.connect("e", ["main", "b"])
+        await wait(0)
+        await t.say(RING)
+        await t.say({ ...RING, id: "b", memory: "mem-b" })
+        await t.say({ type: "frame", id: "main", slot: 0 })
+        t.frames.connect("e", ["b"])
+        expect([...t.mapped]).toEqual(["mem-b"])
+        expect(t.seen.filter((s) => s.startsWith("connected"))).toHaveLength(1)
+        await t.say({ type: "frame", id: "main", slot: 1 })
+        expect(t.events.picture).toHaveBeenCalledTimes(1)
+        await wait(100)
+        expect(t.events.again).toHaveBeenCalledWith("main")
     })
 })

@@ -52,6 +52,7 @@ import {
     shows,
     showsCache,
     presenting,
+    engineSends,
     engineShows,
     slideTimelineSpeedMultiplier,
     special,
@@ -109,6 +110,7 @@ const receiveOUTPUTasMAIN: any = {
     OUTPUTS: (a: any) => outputs.set(a),
     RESTART: ({ id }) => restartOutputs(id),
     // DISPLAY: (a: any) => outputDisplay.set(a.enabled),
+    ENGINE_SENDS: (outputIds: string[]) => engineSends.set(outputIds || []),
     OUTPUT_STATE: (newStates: { id: string; active: boolean | "invisible" }[]) => {
         outputState.update((a) => {
             newStates.forEach((newState) => {

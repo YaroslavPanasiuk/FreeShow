@@ -1,3 +1,4 @@
+import type { EngineStream } from "./EngineStreams"
 import type { Duplex } from "node:stream"
 import type { LayerClock } from "./EngineClock"
 
@@ -37,12 +38,14 @@ const HAND_BACK_WITHIN_MS = 1500
 // one crash is repaired, the second within a minute is not
 const STARTS_ALLOWED = 2
 const STARTS_WINDOW_MS = 60_000
+const NO_STREAMS = JSON.stringify({ type: "frames", streams: [] })
 
 export class EngineLink {
     private socket: Duplex | null = null
     private scene: { key: string; layers: EngineLayer[]; fill: number[]; at: number } | null = null
     private alpha = "" // waits until the engine has read what came before
     private pictures = ""
+    private streams = NO_STREAMS
     private seq = 0
     private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
     private waiting: { texture: EngineTexture; handle: string; width: number; height: number } | null = null
@@ -94,6 +97,14 @@ export class EngineLink {
         if (pictures === this.pictures) return
         this.pictures = pictures
         this.write(pictures)
+    }
+
+    /** outputs whose senders need the finished picture */
+    setStreams(streams: EngineStream[]) {
+        const wish = JSON.stringify({ type: "frames", streams })
+        if (wish === this.streams) return
+        this.streams = wish
+        this.write(wish)
     }
 
     /** takes over the texture and releases it exactly once */
@@ -166,6 +177,7 @@ export class EngineLink {
             this.write(JSON.stringify({ type: "hello", v: 1 }))
             this.writeScene()
             if (this.pictures) this.write(this.pictures)
+            if (this.streams !== NO_STREAMS) this.write(this.streams)
             this.events.connected()
         })
         socket.on("drain", () => {

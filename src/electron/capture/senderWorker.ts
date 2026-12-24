@@ -174,7 +174,6 @@ function stopSender(id: string) {
     }
 
     engineFrames.forget(id)
-    engineFed.delete(id)
     // release every ref this sender holds (queue entries + the lastPace pin); an in-flight paceSend holds
     // its own and releases it in its finally, so nothing is recycled mid-send
     if (s.paceTimer) clearTimeout(s.paceTimer)
@@ -414,7 +413,6 @@ const engineFrames: EngineFrames<PacerBuf> = new EngineFrames<PacerBuf>(
         log: (text) => console.warn(`[engine pictures] ${text}`)
     }
 )
-const engineFed = new Set<string>()
 async function sendEngineFrame(id: string, pbuf: PacerBuf, opts: VideoFrameOpts) {
     const lib = await SENDERS[id]?.adapter.load()
     const s = SENDERS[id]
@@ -424,9 +422,6 @@ async function sendEngineFrame(id: string, pbuf: PacerBuf, opts: VideoFrameOpts)
         s.offMain = true
         queueFrame(s, s.adapter.videoFrame(lib, pbuf.buf, opts), pbuf, ENGINE_QUEUE)
         paceTick(id, true)
-        // main waits for this before it stops capturing the page
-        if (!engineFed.has(id)) port.postMessage({ type: "engineFed", id })
-        engineFed.add(id)
     }
     releasePacerRef(pbuf)
 }
@@ -1338,8 +1333,7 @@ export function runSenderWorker(adapters: SenderAdapter[]) {
                 sendVideoBuffer(msg.id, Buffer.from(msg.buffer, msg.byteOffset, msg.byteLength), msg.opts)
                 break
             case "engineFrames":
-                engineFed.clear()
-                if (typeof loadOsrCapture()?.shmReadAsync === "function") engineFrames.connect(msg.pipe)
+                if (typeof loadOsrCapture()?.shmReadAsync === "function") engineFrames.connect(msg.pipe, msg.ids)
                 break
             case "engineFramesEnd":
                 engineFrames.disconnect()

@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy } from "svelte"
     import { OUTPUT } from "../../../../types/Channels"
-    import { capturedOutputs, livePrepare, outputs, styles } from "../../../stores"
+    import { capturedOutputs, engineSends, livePrepare, outputs, styles } from "../../../stores"
     import { onStreamFrame } from "../../../utils/streamPort"
     import { send } from "../../../utils/request"
     import { StreamCanvasRenderer } from "../../drawer/live/streamCanvas"
@@ -28,7 +28,8 @@
 
     // a captured output's preview is its downscaled readback, so it never decodes the media again
     $: output = $outputs[outputId]
-    $: captured = !!output && !!$capturedOutputs[outputId]
+    // the native engine shares small pictures of its videos instead, for the mirror
+    $: captured = !!output && !!$capturedOutputs[outputId] && !$engineSends.includes(outputId)
 
     let previewCanvas: HTMLCanvasElement | null = null
     const renderer = new StreamCanvasRenderer()

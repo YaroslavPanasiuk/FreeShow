@@ -4,6 +4,7 @@ import { NdiSender } from "../ndi/NdiSender"
 import { OmtSender } from "../omt/OmtSender"
 import { ruleViolation } from "../utils/ruleCheck"
 import { OutputHelper } from "../output/OutputHelper"
+import { Engine } from "../output/helpers/Engine"
 import { RenderGroups } from "../output/helpers/RenderGroups"
 import type { CaptureOptions } from "./CaptureOptions"
 import { CaptureLifecycle } from "./helpers/CaptureLifecycle"
@@ -111,6 +112,7 @@ export class CaptureHelper {
         // Reacts within CONNECTION_POLL_INTERVAL_MS (250ms), so a connecting output ramps to 60 quickly.
         // a shared page renders at the max rate any of its members needs
         this.updateRenderRate(RenderGroups.rendererOf(id))
+        Engine.updateStreams()
     }
 
     static updateRenderRate(rendererId: string) {

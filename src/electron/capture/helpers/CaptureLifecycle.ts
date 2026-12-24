@@ -40,8 +40,8 @@ export class CaptureLifecycle {
             return
         }
 
-        // the engine cannot be captured yet
-        Engine.stop(id, true)
+        // the engine gives its pictures to NDI only
+        if (!Engine.canServe(id)) Engine.stop(id, { staysVisible: true })
 
         // a displayed output is captured from a hidden offscreen surface, not capturePage on main.
         // On macOS, skip the offscreen capture surface for recorder-only capture on displayed outputs:
@@ -52,6 +52,7 @@ export class CaptureLifecycle {
 
         this.activeCaptures.add(id)
         CaptureHelper.updateFramerate(id)
+        Engine.updateStreams()
         CaptureHelper.Transmitter.startTransmitting(id)
 
         // OSR outputs are paint-driven: force a fresh paint so newly enabled consumers get a frame even on static content
@@ -206,6 +207,7 @@ export class CaptureLifecycle {
         // a displayed output that shares a render keeps its surface: that is its page
         if (!OutputHelper.Lifecycle.sharesThroughSurface(id) && !Engine.active(id)) OutputHelper.Lifecycle.destroyCaptureSurface(id)
         delete output.captureOptions
+        Engine.updateStreams()
         this.updateWebRtcHostState()
         this.updateEncoderState()
     }

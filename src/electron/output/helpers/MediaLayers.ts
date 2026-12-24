@@ -15,19 +15,23 @@ import { SharedFrames } from "./SharedFrames"
 
 type Layer = { id: number; path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; leaving?: boolean; alpha: number }
 type Spec = { outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; width: number; height: number; clock: number | null }
-type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; size: string; ready: boolean }
+type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; painted: number; size: string; ready: boolean }
 
 const STATS = !!process.env.FS_CAP_STATS
+const FIRST_PICTURES = 10
 
 export class MediaLayers {
     private static sources = new Map<string, Source>()
     private static used = new Map<string, Set<string>>()
+    private static wishes = new Map<string, { layers: Layer[]; fill: number[] }>()
     private static seq = 0
     private static hooked = false
 
     /** layers are bottom to top */
     static update(outputId: string, layers: Layer[], fill: number[], at = 0) {
         if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill, at)
+        this.wishes.set(outputId, { layers, fill })
+        if (Engine.feeds(outputId)) return this.clear(outputId)
         this.hook()
         if (STATS) console.info(`[MEDIA] ${outputId} shows ${layers.map((l) => `${path.basename(l.path)}@${l.alpha}`).join(", ") || "no media layer"}`)
         const size = OutputHelper.getOutput(outputId)?.intendedBounds
@@ -44,6 +48,20 @@ export class MediaLayers {
         OutputHelper.Lifecycle.updateRenderBackground(outputId)
     }
 
+    /** the native engine shows this output's videos now, or does so no longer */
+    static refresh(outputId: string) {
+        const wish = this.wishes.get(outputId)
+        if (wish) this.update(outputId, wish.layers, wish.fill)
+    }
+
+    /** its videos are playing and have faded in; the first pictures of a new window are still black */
+    static complete(outputId: string): boolean {
+        const wish = this.wishes.get(outputId)
+        if (!wish?.layers.length) return true
+        const sources = [...(this.used.get(outputId) || [])].map((key) => this.sources.get(key))
+        return sources.length > 0 && sources.every((src) => (src?.painted || 0) > FIRST_PICTURES) && wish.layers.some((l) => !l.leaving && l.alpha > 0.99)
+    }
+
     static showsMedia(outputId: string): boolean {
         return (this.used.get(outputId)?.size || 0) > 0
     }
@@ -54,6 +72,11 @@ export class MediaLayers {
     }
 
     static removeOutput(outputId: string) {
+        this.wishes.delete(outputId)
+        this.clear(outputId)
+    }
+
+    private static clear(outputId: string) {
         for (const key of this.used.get(outputId) || []) this.release(key, outputId)
         this.used.delete(outputId)
         SenderThread.post({ type: "mediaAssign", outputId, layers: [], fill: [0, 0, 0] })
@@ -95,7 +118,7 @@ export class MediaLayers {
             if (STATS) console.info("[MEDIA] media layers unavailable here; the page keeps its own video")
             return key
         }
-        const src: Source = { key, base, win, spec, members: new Set([outputId]), held: new Map(), frames: 0, size: "", ready: false }
+        const src: Source = { key, base, win, spec, members: new Set([outputId]), held: new Map(), frames: 0, painted: 0, size: "", ready: false }
         this.sources.set(key, src)
         if (STATS) console.info(`[MEDIA] source for ${spec.path} at ${spec.width}x${spec.height}, sources=${this.sources.size}`)
         this.startStats()
@@ -111,6 +134,7 @@ export class MediaLayers {
             const seq = ++this.seq
             src.held.set(seq, tex)
             src.frames++
+            if (src.ready) src.painted++
             if (STATS) src.size = `${info.codedSize.width}x${info.codedSize.height}`
             const handle = OutputLifecycle.getTextureHandle(info)
             SenderThread.post({ type: "mediaFrame", key, seq, handle, width: info.codedSize.width, height: info.codedSize.height })
