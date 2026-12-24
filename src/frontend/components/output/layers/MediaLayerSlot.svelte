@@ -38,13 +38,14 @@
     function setLeaving(leaving: boolean) {
         if (!slot || slot.leaving === leaving) return
         slot.leaving = leaving
-        report(outputId)
+        // after a fade that starts now has been noticed
+        requestAnimationFrame(() => report(outputId))
     }
 
     onMount(() => {
         const state = get(playingVideoState)[`${path}_${outputId}`]
         const clock = state && !state.paused ? Date.now() - (state.currentTime || 0) * 1000 : null
-        slot = { id: nextSlotId(), el, outputId, path, mediaStyle, startAt: startAt || 0, clock, leaving: fadingOut, onTick }
+        slot = { id: nextSlotId(), el, outputId, path, mediaStyle, startAt: startAt || 0, clock, leaving: fadingOut, onTick, onAgain: () => dispatch("loaded") }
         addMediaSlot(slot)
     })
     onDestroy(() => {
