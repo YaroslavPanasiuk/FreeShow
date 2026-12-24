@@ -1,8 +1,10 @@
+import net from "node:net"
 import { parentPort } from "worker_threads"
 import { BlackmagicSender } from "../blackmagic/BlackmagicSender"
 import { cardFrameBytes } from "../blackmagic/cardFormat"
 import { RtmpStreamer, setRtmpNoticeListener, setRtmpStatsListener, setRtmpStatusListener } from "../streaming/RtmpStreamer"
 import { ruleViolation } from "../utils/ruleCheck"
+import { EngineFrames } from "./engineFrames"
 import { FrameServer, type ServedFrame } from "./FrameServer"
 
 // Protocol-independent engine for the network sender workers (../ndi/ndiWorker, ../omt/omtWorker), which
@@ -171,6 +173,8 @@ function stopSender(id: string) {
         }
     }
 
+    engineFrames.forget(id)
+    engineFed.delete(id)
     // release every ref this sender holds (queue entries + the lastPace pin); an in-flight paceSend holds
     // its own and releases it in its finally, so nothing is recycled mid-send
     if (s.paceTimer) clearTimeout(s.paceTimer)
@@ -366,6 +370,65 @@ async function paceSend(id: string, entry: { frame: any; pbuf: PacerBuf }, real:
             paceTick(id, true)
         }
     }
+}
+
+/** the queue holds "cap" frames and drops the oldest; the newest is kept for repeating */
+function queueFrame(s: Sender, frame: any, pbuf: PacerBuf, cap: number) {
+    const queue = (s.paceQueue ||= [])
+    while (queue.length >= cap) {
+        const dropped = queue.shift()!
+        releasePacerRef(dropped.pbuf)
+        s.coalescedReal = (s.coalescedReal || 0) + 1
+    }
+    pbuf.refs++ // queue entry's ref
+    queue.push({ frame, pbuf })
+    pbuf.refs++ // lastPace pin's ref
+    if (s.lastPace) releasePacerRef(s.lastPace.pbuf)
+    s.lastPace = { frame, pbuf }
+}
+
+// Finished pictures from the native output engine. They come at the right moments already, so they go out at once.
+const ENGINE_QUEUE = 2
+const engineFrames: EngineFrames<PacerBuf> = new EngineFrames<PacerBuf>(
+    {
+        connect: (pipe) => net.connect(`\\\\.\\pipe\\${pipe}`),
+        map: (memory, bytes) => loadOsrCapture().shmMap(memory, bytes, false),
+        unmap: (memory) => loadOsrCapture().shmUnmap(memory),
+        read: (memory, offset, into) => loadOsrCapture().shmReadAsync(memory, offset, into)
+    },
+    {
+        buffer: (id, bytes) => {
+            const pbuf = acquirePacerBuf(id, bytes)
+            pbuf.refs++ // held until it is queued
+            return pbuf
+        },
+        discard: (_id, pbuf) => releasePacerRef(pbuf),
+        picture: (id, pbuf, { width, height, fps }) => void sendEngineFrame(id, pbuf, { size: { width, height }, ratio: width / height, framerate: fps, transparent: false, format: 1 }),
+        again: (id) => {
+            const s = SENDERS[id]
+            if (!s) return engineFrames.forget(id)
+            if (!s.lastPace || s.sendingVideo) return
+            s.lastPace.pbuf.refs++
+            void paceSend(id, s.lastPace, false)
+        },
+        log: (text) => console.warn(`[engine pictures] ${text}`)
+    }
+)
+const engineFed = new Set<string>()
+async function sendEngineFrame(id: string, pbuf: PacerBuf, opts: VideoFrameOpts) {
+    const lib = await SENDERS[id]?.adapter.load()
+    const s = SENDERS[id]
+    if (s?.sender && lib) {
+        if (s.paceTimer) clearTimeout(s.paceTimer)
+        s.paceTimer = undefined
+        s.offMain = true
+        queueFrame(s, s.adapter.videoFrame(lib, pbuf.buf, opts), pbuf, ENGINE_QUEUE)
+        paceTick(id, true)
+        // main waits for this before it stops capturing the page
+        if (!engineFed.has(id)) port.postMessage({ type: "engineFed", id })
+        engineFed.add(id)
+    }
+    releasePacerRef(pbuf)
 }
 
 /** queue a frame for an output at its own rate, dropping the oldest when it is not keeping up */
@@ -957,17 +1020,8 @@ async function captureAndSend(id: string, source: any, opts: { pipe?: number; si
                 startPacer(m)
             }
             md.paceCap = Math.max(2, (opts.depth ?? 1) + 1)
-            const queue = (md.paceQueue ||= [])
-            while (queue.length >= md.paceCap) {
-                const dropped = queue.shift()!
-                releasePacerRef(dropped.pbuf)
-                md.coalescedReal = (md.coalescedReal || 0) + 1
-            }
-            pbuf.refs++ // queue entry's ref
-            queue.push({ frame, pbuf })
-            pbuf.refs++ // lastPace pin's ref
-            if (md.lastPace) releasePacerRef(md.lastPace.pbuf)
-            md.lastPace = { frame, pbuf }
+            engineFrames.forget(m)
+            queueFrame(md, frame, pbuf, md.paceCap)
             queued.add(pbuf)
             startPacer(m)
         }
@@ -1282,6 +1336,13 @@ export function runSenderWorker(adapters: SenderAdapter[]) {
                 break
             case "video":
                 sendVideoBuffer(msg.id, Buffer.from(msg.buffer, msg.byteOffset, msg.byteLength), msg.opts)
+                break
+            case "engineFrames":
+                engineFed.clear()
+                if (typeof loadOsrCapture()?.shmReadAsync === "function") engineFrames.connect(msg.pipe)
+                break
+            case "engineFramesEnd":
+                engineFrames.disconnect()
                 break
             case "captureFrame":
                 captureAndSend(msg.id, msg.source, msg.opts)
