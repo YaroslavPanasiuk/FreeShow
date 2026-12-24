@@ -78,7 +78,7 @@ export class EngineFrames<B extends { buf: Buffer }> {
                 return
             }
             this.socket = socket
-            this.say({ type: "hello", v: 1 })
+            this.say({ type: "hello", v: 2 })
         })
         socket.on("data", (data: Buffer | string) => {
             const lines = (rest + data.toString()).split("\n")
@@ -122,9 +122,10 @@ export class EngineFrames<B extends { buf: Buffer }> {
         }
         if (message.type === "frames") this.setRing(message)
         else if (message.type === "frame") {
-            const { id, slot } = message
+            const { id, slot, memory } = message
             const ring = this.rings.get(id)
-            if (!ring || !(slot >= 0 && slot < ring.slots)) return
+            // a stream that changed its size or its output has new memory
+            if (!ring || memory !== ring.memory || !(slot >= 0 && slot < ring.slots)) return
             const previous = this.reading.get(id) || Promise.resolve()
             this.reading.set(
                 id,
@@ -161,7 +162,7 @@ export class EngineFrames<B extends { buf: Buffer }> {
         }
         // the engine or this stream may have ended meanwhile
         if (this.rings.get(id) !== ring) return this.events.discard(id, buffer)
-        this.say({ type: "frameDone", id, slot })
+        this.say({ type: "frameDone", id, slot, memory: ring.memory })
         if (!complete) return this.events.discard(id, buffer)
         this.events.picture(id, buffer, { width: ring.width, height: ring.height, fps: ring.fps })
         this.repeatLater(id, 1500 / ring.fps, 1000 / ring.fps)

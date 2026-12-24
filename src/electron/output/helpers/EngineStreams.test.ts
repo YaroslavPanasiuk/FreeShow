@@ -33,12 +33,12 @@ describe("EngineStreams", () => {
 
     it("asks for a stream per NDI output, at its own size and rate", () => {
         const main = output({ id: "main", invisible: false, size: SCREEN, fps: 1 })
-        expect(engineStreams([main, output({ id: "b", fps: 29.97 })])).toEqual([
-            { id: "main", width: 3840, height: 2160, fps: 1 },
-            { id: "b", width: 1920, height: 1080, fps: 29.97 }
+        expect(engineStreams("main", [main, output({ id: "b", fps: 29.97 })])).toEqual([
+            { id: "main", output: "main", width: 3840, height: 2160, fps: 1 },
+            { id: "b", output: "main", width: 1920, height: 1080, fps: 29.97 }
         ])
-        expect(engineStreams([output({ id: "main", ndi: false, captures: undefined })])).toEqual([])
-        expect(engineStreams([output({ captures: { ndi: false } })])).toEqual([])
-        expect(engineStreams([output({ size: undefined })])).toEqual([])
+        expect(engineStreams("main", [output({ id: "main", ndi: false, captures: undefined })])).toEqual([])
+        expect(engineStreams("main", [output({ captures: { ndi: false } })])).toEqual([])
+        expect(engineStreams("main", [output({ size: undefined })])).toEqual([])
     })
 })

@@ -54,7 +54,7 @@ describe("EnginePictures", () => {
     function setup() {
         const widths: number[] = []
         const pictures = new EnginePictures((w) => widths.push(w))
-        pictures.setVideos(["v", "a", "b"])
+        pictures.setVideos("main", ["v", "a", "b"])
         const receiver = (id: string) => {
             const sent: any[] = []
             const r = pictures.add(id, (m) => sent.push(m))
@@ -116,7 +116,7 @@ describe("EnginePictures", () => {
         r.tell({ type: "want", path: "a", width: 320 })
         r.tell({ type: "want", path: "b", width: 320 })
         expect(r.shown()).toEqual([3, 2])
-        t.pictures.setVideos(["b"])
+        t.pictures.setVideos("main", ["b"])
         t.pictures.show(picture("a", 4))
         expect([...t.pictures.last.keys()]).toEqual(["b"])
     })
@@ -132,7 +132,7 @@ describe("EnginePictures", () => {
         t.pictures.alive()
         t.pictures.alive()
         expect(r.sent.slice(1)).toEqual([{ type: "alive", path: "a" }, { type: "alive", path: "a" }])
-        t.pictures.setVideos([])
+        t.pictures.setVideos("main", [])
         t.pictures.alive()
         expect(r.sent).toHaveLength(3)
     })
@@ -142,5 +142,18 @@ describe("EnginePictures", () => {
         const a = t.receiver("a")
         for (const m of [null, {}, { type: "want" }, { type: "want", path: "v", width: "x" }, { type: "ack", path: "v" }]) a.tell(m as any)
         expect(t.widths).toEqual([])
+    })
+
+    it("keeps a picture as long as one output shows its video", () => {
+        const pictures = new EnginePictures(() => {})
+        const picture = (path: string) => ({ path, width: 2, height: 2, data: new ArrayBuffer(6) })
+        pictures.setVideos("main", ["a", "b"])
+        pictures.setVideos("second", ["a"])
+        for (const path of ["a", "b", "c"]) pictures.show(picture(path))
+        expect(pictures.of("main").map((p) => p.path)).toEqual(["a", "b"])
+        expect(pictures.of("second").map((p) => p.path)).toEqual(["a"])
+        pictures.setVideos("main", [])
+        expect([...pictures.last.keys()]).toEqual(["a"])
+        expect(pictures.of("main")).toEqual([])
     })
 })

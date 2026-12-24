@@ -53,9 +53,10 @@ type Receiver = { send: (message: any) => void; wants: Map<string, Want> }
 export class EnginePictures {
     /** the newest one of every video on screen */
     readonly last = new Map<string, EnginePicture>()
-    private paths: string[] = []
+    private paths = new Map<string, string[]>() // of every output
     private receivers = new Map<string, Receiver>()
-    private width = 0
+    /** the largest one that is wanted; 0 for none */
+    width = 0
 
     constructor(private setWidth: (width: number) => void) {}
 
@@ -75,14 +76,23 @@ export class EnginePictures {
 
     show(picture: EnginePicture) {
         // one may still arrive after its video has gone
-        if (this.paths.includes(picture.path)) this.last.set(picture.path, picture)
+        if (this.isShown(picture.path)) this.last.set(picture.path, picture)
         for (const r of this.receivers.values()) this.post(r, picture)
     }
 
-    /** the videos on screen */
-    setVideos(paths: string[]) {
-        this.paths = paths
-        for (const path of [...this.last.keys()]) if (!paths.includes(path)) this.last.delete(path)
+    /** the videos this output shows */
+    setVideos(output: string, paths: string[]) {
+        this.paths.set(output, paths)
+        for (const path of [...this.last.keys()]) if (!this.isShown(path)) this.last.delete(path)
+    }
+
+    /** the newest ones of this output's videos */
+    of(output: string) {
+        return [...this.last.values()].filter((p) => this.paths.get(output)?.includes(p.path))
+    }
+
+    private isShown(path: string) {
+        return [...this.paths.values()].some((paths) => paths.includes(path))
     }
 
     /** a paused video sends no pictures; without this the pages would take the engine for lost and play the file */

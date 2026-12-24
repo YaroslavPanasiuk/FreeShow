@@ -18,7 +18,7 @@ export class RenderGroups {
     private static renderable = new Set<string>()
     // id -> the id whose page it shows (itself when it renders its own)
     private static renderer = new Map<string, string>()
-    private static leader: { id: string; takes: (id: string) => boolean } | null = null
+    private static leaders: { ids: string[]; takes: (leader: string, id: string) => boolean } = { ids: [], takes: () => true }
     // registration order, so renderer choice is stable
     private static order: string[] = []
 
@@ -82,15 +82,15 @@ export class RenderGroups {
         if (had) this.recompute()
     }
 
-    /** this output's page always renders for its group; "takes" tells which outputs it can serve, the others group without it */
-    static setLeader(id: string | null, takes: (id: string) => boolean = () => true) {
-        this.leader = id === null ? null : { id, takes }
+    /** the pages of these outputs always render for themselves; "takes" tells which others a leader can serve, the rest groups without it */
+    static setLeaders(ids: string[], takes: (leader: string, id: string) => boolean = () => true) {
+        this.leaders = { ids, takes }
         this.recompute()
     }
 
-    /** what the leader can serve has changed */
+    /** what the leaders can serve has changed */
     static recheck() {
-        if (this.leader) this.recompute()
+        if (this.leaders.ids.length) this.recompute()
     }
 
     /** outputs missing from the map render alone */
@@ -160,12 +160,16 @@ export class RenderGroups {
         const next = new Map<string, string>()
 
         const buckets = new Map<string, string[]>()
-        const leader = this.leader
-        const leaderKey = leader && this.groupKey(leader.id)
+        const { ids: leaders, takes } = this.leaders
         for (const id of this.order) {
             if (!this.classes.has(id)) continue
             let key = this.groupKey(id)
-            if (leader && key !== null && key === leaderKey && id !== leader.id && !leader.takes(id)) key += "\nwithout the leader"
+            if (key !== null && leaders.length) {
+                const able = leaders.includes(id) ? [id] : leaders.filter((l) => this.groupKey(l) === key && takes(l, id))
+                // it stays with the one it follows
+                const leader = able.find((l) => l === prev.get(id)) ?? able[0]
+                if (leader) key += `\nled by ${leader}`
+            }
             if (key === null) {
                 next.set(id, id)
                 continue
@@ -187,8 +191,9 @@ export class RenderGroups {
                     chosen = r
                 }
             }
-            const leads = !!leader && ids.includes(leader.id)
-            if (leads) next.set((chosen = leader.id), leader.id)
+            const leader = ids.find((id) => leaders.includes(id))
+            const leads = leader !== undefined
+            if (leads) next.set((chosen = leader), leader)
             // join only once both pages are still and equal; signatures can match before a page applies the change
             for (const m of ids) {
                 const showingOwn = (prev.get(m) ?? m) === m

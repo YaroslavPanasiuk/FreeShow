@@ -25,7 +25,7 @@ describe("RenderGroups", () => {
         for (const id of Object.keys(signs)) delete signs[id]
     })
     afterEach(() => {
-        RenderGroups.setLeader(null)
+        RenderGroups.setLeaders([])
         RenderGroups.onMembership = null
         all.forEach((id) => RenderGroups.remove(id))
     })
@@ -37,20 +37,35 @@ describe("RenderGroups", () => {
 
     it("a leader renders for the others, whichever came first", () => {
         add("a", "b", "c")
-        RenderGroups.setLeader("b")
+        RenderGroups.setLeaders(["b"])
         expect(shownBy()).toEqual({ a: "b", b: "b", c: "b" })
-        RenderGroups.setLeader(null)
+        RenderGroups.setLeaders([])
         expect(new Set(Object.values(shownBy())).size).toBe(1)
     })
 
     it("those a leader does not take share among themselves", () => {
         add("a", "b", "c", "d")
         const refused = new Set(["a", "d"])
-        RenderGroups.setLeader("b", (id) => !refused.has(id))
+        RenderGroups.setLeaders(["b"], (_, id) => !refused.has(id))
         expect(shownBy()).toEqual({ a: "a", b: "b", c: "b", d: "a" })
         refused.delete("a")
         RenderGroups.recheck()
         expect(shownBy()).toEqual({ a: "b", b: "b", c: "b", d: "d" })
+    })
+
+    it("two leaders that look the same render for themselves, each with its own followers", () => {
+        add("a", "b", "c", "d", "e")
+        const small = new Set(["d"])
+        RenderGroups.setLeaders(["a", "b"], (leader, id) => id !== "e" && (leader === "b" || !small.has(id)))
+        expect(shownBy()).toEqual({ a: "a", b: "b", c: "a", d: "b", e: "e" })
+        // one that could now have either stays where it is
+        small.clear()
+        RenderGroups.recheck()
+        expect(shownBy()).toEqual({ a: "a", b: "b", c: "a", d: "b", e: "e" })
+        RenderGroups.setLeaders(["b"], (_, id) => id !== "e")
+        still("a", "c")
+        expect(shownBy()).toMatchObject({ b: "b", c: "b", d: "b" })
+        expect(shownBy().e).not.toBe("b")
     })
 
     it("other groups do not notice the leader", () => {
@@ -63,13 +78,13 @@ describe("RenderGroups", () => {
         RenderGroups.setRenderable("d", true)
         sign({ c: "third", d: "third" })
         still("c", "d")
-        RenderGroups.setLeader("a", () => false)
+        RenderGroups.setLeaders(["a"], () => false)
         expect(shownBy()).toEqual({ a: "a", b: "b", c: "c", d: "c" })
     })
 
     it("an output joins the leader only when both show the same, and leaves with its own content", () => {
         add("a")
-        RenderGroups.setLeader("a", () => true)
+        RenderGroups.setLeaders(["a"], () => true)
         add("b")
         expect(shownBy()).toEqual({ a: "a", b: "a" })
         const changes = vi.fn()

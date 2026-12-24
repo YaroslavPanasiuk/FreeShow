@@ -1,6 +1,6 @@
-import type { EngineStream } from "./EngineStreams"
 import type { Duplex } from "node:stream"
-import type { LayerClock } from "./EngineClock"
+import type { EngineStream } from "./EngineStreams"
+import type { VideoClock } from "./EngineVideos"
 
 // Talks to the native output engine over its named pipe. No Electron in here, so it can be tested on its own.
 
@@ -11,29 +11,45 @@ export interface EngineIO {
     launch(): boolean
 }
 export interface EngineEvents {
-    /** a new connection: the engine knows the scene but has no text yet */
+    /** a new connection: the engine knows the scenes but has no text yet */
     connected(): void
     /** the connection broke; a new one or "failed" follows */
     lost(): void
-    /** its window is on screen with a complete picture */
-    shown(): void
-    /** the first frame of this video is on screen */
-    playing(id: number): void
+    /** this output is on screen with a complete picture */
+    shown(output: string): void
+    /** the first frame of this layer's video is on screen */
+    playing(output: string, layer: number): void
+    /** the engine cannot play this video; the others go on */
+    videoFailed(video: number, reason: string): void
+    /** the engine cannot show this output; the others go on */
+    outputFailed(output: string, reason: string): void
     /** the engine cannot be used; called once, nothing is sent afterwards */
     failed(reason: string): void
     log(text: string): void
 }
-/** a background video; layers are bottom to top */
-export type EngineLayer = LayerClock & { id: number; path: string; alpha: number }
+/** the screen with this pixel, or a picture without a screen */
+export type EngineOutput = { id: string; at: [number, number] } | { id: string; size: [number, number]; fps: number }
+export type EngineFit = "contain" | "cover" | "fill"
+/** layers are bottom to top; video: its number (EngineVideos.ts) */
+export type EngineLayer = { id: number; video: number; path: string; alpha: number; fit: EngineFit }
 
 export interface EngineTexture {
     release(): void
 }
 
+type Text = { texture: EngineTexture; handle: string; width: number; height: number }
+type Entry = {
+    output: EngineOutput
+    scene: { key: string; layers: EngineLayer[]; fill: number[]; at: number } | null
+    alpha: string // waits until the engine has read what came before
+    waiting: Text | null
+    leaving: (() => void) | null // it stays on screen until this is called; nothing is sent or reported any more
+}
+
 const RETRY_MS = 100
 const ANSWER_WITHIN_MS = 5000
 const RELEASE_AFTER_MS = 1000
-const MAX_IN_FLIGHT = 2
+const MAX_IN_FLIGHT = 2 // for each output
 const HAND_BACK_WITHIN_MS = 1500
 // one crash is repaired, the second within a minute is not
 const STARTS_ALLOWED = 2
@@ -42,13 +58,11 @@ const NO_STREAMS = JSON.stringify({ type: "frames", streams: [] })
 
 export class EngineLink {
     private socket: Duplex | null = null
-    private scene: { key: string; layers: EngineLayer[]; fill: number[]; at: number } | null = null
-    private alpha = "" // waits until the engine has read what came before
+    private entries = new Map<string, Entry>()
     private pictures = ""
     private streams = NO_STREAMS
     private seq = 0
-    private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
-    private waiting: { texture: EngineTexture; handle: string; width: number; height: number } | null = null
+    private held = new Map<number, { output: string; texture: EngineTexture; timer: NodeJS.Timeout }>()
     private starts: number[] = []
     private retry: NodeJS.Timeout | null = null
     private stopped = false
@@ -58,40 +72,83 @@ export class EngineLink {
     constructor(
         private io: EngineIO,
         private events: EngineEvents,
-        /** where FreeShow is now, for an engine that starts again */
-        private clockOf: (id: number) => LayerClock
+        /** where FreeShow is now in this video, for an engine that starts again */
+        private clockOf: (video: number) => VideoClock
     ) {
         this.connect()
     }
 
+    /** the last output has gone, or the engine cannot be used */
+    get ended() {
+        return this.stopped
+    }
+
+    add(output: EngineOutput) {
+        this.entries.get(output.id)?.leaving?.()
+        this.entries.set(output.id, { output, scene: null, alpha: "", waiting: null, leaving: null })
+        this.writeOutputs()
+    }
+
+    /** the engine ends with its last output; with ready the output stays on screen until then, but not for long */
+    async remove(id: string, ready?: Promise<unknown>) {
+        const entry = this.entries.get(id)
+        if (!entry || entry.leaving) return
+        this.dropText(entry)
+        if (ready && this.socket) {
+            await new Promise<void>((resolve) => {
+                entry.leaving = resolve
+                void ready.finally(resolve)
+                setTimeout(resolve, HAND_BACK_WITHIN_MS)
+            })
+        }
+        // it may have come back meanwhile
+        if (this.stopped || this.entries.get(id) !== entry) return
+        this.entries.delete(id)
+        if (this.entries.size) this.writeOutputs()
+        else this.stop()
+    }
+
     /** at: when the page read the opacities, in ms */
-    setScene(layers: EngineLayer[], fill: number[], at: number) {
-        const key = JSON.stringify([layers.map((l) => [l.id, l.path, l.alpha]), fill])
-        if (key === this.scene?.key) return
-        this.scene = { key, layers, fill, at }
-        this.alpha = ""
-        this.writeScene()
+    setScene(id: string, layers: EngineLayer[], fill: number[], at: number) {
+        const entry = this.active(id)
+        if (!entry) return
+        const key = JSON.stringify([layers.map((l) => [l.id, l.video, l.path, l.alpha, l.fit]), fill])
+        if (key === entry.scene?.key) return
+        entry.scene = { key, layers, fill, at }
+        entry.alpha = ""
+        this.writeScene(entry)
     }
 
     /** opacities during a fade; only the newest ones matter */
-    setAlpha(at: number, values: [number, number][]) {
-        if (!this.scene) return
-        for (const [id, alpha] of values) {
-            const layer = this.scene.layers.find((l) => l.id === id)
+    setAlpha(id: string, at: number, values: [number, number][]) {
+        const entry = this.active(id)
+        if (!entry?.scene) return
+        for (const [layerId, alpha] of values) {
+            const layer = entry.scene.layers.find((l) => l.id === layerId)
             if (layer) layer.alpha = alpha
         }
-        this.scene.key = ""
-        this.scene.at = at
-        const line = JSON.stringify({ type: "alpha", at, values })
-        if (this.socket?.writableNeedDrain) this.alpha = line
+        entry.scene.key = ""
+        entry.scene.at = at
+        const line = JSON.stringify({ type: "alpha", output: id, at, values })
+        if (this.socket?.writableNeedDrain) entry.alpha = line
         else this.write(line)
     }
 
-    setClock(id: number, clock: LayerClock, jump: boolean) {
-        this.write(JSON.stringify({ type: "clock", id, ...clock, jump }))
+    /** the same layers show other numbers now */
+    setNumbers(id: string, numbers: Map<number, number>) {
+        const entry = this.active(id)
+        if (!entry?.scene) return
+        for (const layer of entry.scene.layers) layer.video = numbers.get(layer.id) ?? layer.video
+        entry.scene.key = ""
+        entry.alpha = ""
+        this.writeScene(entry)
     }
 
-    /** small copies of the video, this wide and at least so many ms apart */
+    setClock(video: number, clock: VideoClock, jump: boolean) {
+        this.write(JSON.stringify({ type: "clock", id: video, ...clock, jump }))
+    }
+
+    /** small copies of the videos, this wide and at least so many ms apart */
     setPictures(width: number, every: number) {
         const pictures = JSON.stringify({ type: "pictures", width, every })
         if (pictures === this.pictures) return
@@ -108,54 +165,51 @@ export class EngineLink {
     }
 
     /** takes over the texture and releases it exactly once */
-    sendText(texture: EngineTexture, handle: string, width: number, height: number) {
-        if (!this.socket) return texture.release()
-        if (this.held.size >= MAX_IN_FLIGHT) {
+    sendText(id: string, texture: EngineTexture, handle: string, width: number, height: number) {
+        const entry = this.active(id)
+        if (!this.socket || !entry) return texture.release()
+        if ([...this.held.values()].filter((h) => h.output === id).length >= MAX_IN_FLIGHT) {
             // only the newest picture matters
-            this.waiting?.texture.release()
-            this.waiting = { texture, handle, width, height }
+            entry.waiting?.texture.release()
+            entry.waiting = { texture, handle, width, height }
             return
         }
         const seq = ++this.seq
-        this.held.set(seq, { texture, timer: setTimeout(() => this.release(seq), RELEASE_AFTER_MS) })
-        this.write(JSON.stringify({ type: "text", seq, handle, width, height }))
+        this.held.set(seq, { output: id, texture, timer: setTimeout(() => this.release(seq), RELEASE_AFTER_MS) })
+        this.write(JSON.stringify({ type: "text", output: id, seq, handle, width, height }))
     }
 
-    /** ends the engine too; with ready it stays on screen until then, but not for long */
-    async stop(ready?: Promise<unknown>) {
+    /** ends the engine with all its outputs */
+    stop() {
         if (this.stopped) return
-        const socket = this.socket
-        if (ready && socket) {
-            // nothing else is sent or reported
-            this.end(false)
-            await Promise.race([ready, new Promise((r) => setTimeout(r, HAND_BACK_WITHIN_MS))])
-            if (!socket.destroyed) socket.write(JSON.stringify({ type: "quit" }) + "\n")
-            socket.end()
-            return
-        }
         this.write(JSON.stringify({ type: "quit" }))
-        this.end()
-    }
-
-    private end(close = true) {
         this.stopped = true
         if (this.retry) clearTimeout(this.retry)
         const socket = this.socket
         this.dropConnection()
-        if (close) socket?.end()
+        socket?.end()
     }
 
     private fail(reason: string) {
         if (this.stopped) return
-        this.write(JSON.stringify({ type: "quit" }))
-        this.end()
+        this.stop()
         this.events.failed(reason)
     }
 
-    private writeScene() {
-        if (!this.scene) return
-        const { layers, fill, at } = this.scene
-        this.write(JSON.stringify({ type: "scene", at, layers: layers.map((l) => ({ ...l, ...this.clockOf(l.id) })), fill }))
+    private active(id: string) {
+        const entry = this.entries.get(id)
+        return entry?.leaving ? undefined : entry
+    }
+
+    private writeOutputs() {
+        this.write(JSON.stringify({ type: "outputs", outputs: [...this.entries.values()].map((e) => e.output) }))
+    }
+
+    private writeScene({ output, scene }: Entry) {
+        if (!scene) return
+        const { layers, fill, at } = scene
+        const videos = [...new Map(layers.map((l) => [l.video, l.path]))].map(([id, path]) => ({ id, path, ...this.clockOf(id) }))
+        this.write(JSON.stringify({ type: "scene", output: output.id, at, fill, layers: layers.map(({ id, video, alpha, fit }) => ({ id, video, alpha, fit })), videos }))
     }
 
     private write(line: string) {
@@ -174,15 +228,18 @@ export class EngineLink {
             }
             this.socket = socket
             this.lostAt = Infinity
-            this.write(JSON.stringify({ type: "hello", v: 1 }))
-            this.writeScene()
+            this.write(JSON.stringify({ type: "hello", v: 2 }))
+            this.writeOutputs()
+            for (const entry of this.entries.values()) this.writeScene(entry)
             if (this.pictures) this.write(this.pictures)
             if (this.streams !== NO_STREAMS) this.write(this.streams)
             this.events.connected()
         })
         socket.on("drain", () => {
-            if (this.alpha && this.socket === socket) this.write(this.alpha)
-            this.alpha = ""
+            for (const entry of this.entries.values()) {
+                if (entry.alpha && this.socket === socket) this.write(entry.alpha)
+                entry.alpha = ""
+            }
         })
         socket.on("data", (data: Buffer | string) => {
             const lines = (rest + data.toString()).split("\n")
@@ -233,13 +290,16 @@ export class EngineLink {
             this.release(msg.seq)
             if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card")
             else if (msg.error) this.events.log(`text refused: ${msg.error}`)
-        } else if (msg.type === "shown") this.events.shown()
-        else if (msg.type === "playing") this.events.playing(msg.id)
-        else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
+        } else if (msg.type === "shown") {
+            if (this.active(msg.output)) this.events.shown(msg.output)
+        } else if (msg.type === "playing") {
+            if (this.active(msg.output)) this.events.playing(msg.output, msg.id)
+        } else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
         else if (msg.type === "error") {
             this.events.log(`${msg.what}: ${msg.message}`)
-            // the normal window plays more formats; never leave the screen without the video
-            if (msg.what === "video") this.fail(msg.message)
+            // the normal window plays more formats; never leave a screen without its picture
+            if (msg.what === "video") this.events.videoFailed(msg.video, msg.message)
+            else if (msg.what === "output" && this.active(msg.output)) this.events.outputFailed(msg.output, msg.message)
         }
     }
 
@@ -249,16 +309,29 @@ export class EngineLink {
         this.held.delete(seq)
         clearTimeout(h.timer)
         h.texture.release()
-        const next = this.waiting
-        this.waiting = null
-        if (next) this.sendText(next.texture, next.handle, next.width, next.height)
+        const entry = this.entries.get(h.output)
+        const next = entry?.waiting
+        if (!next) return
+        entry!.waiting = null
+        this.sendText(h.output, next.texture, next.handle, next.width, next.height)
+    }
+
+    private dropText(entry: Entry) {
+        entry.waiting?.texture.release()
+        entry.waiting = null
     }
 
     private dropConnection() {
         this.socket = null
-        this.alpha = ""
-        this.waiting?.texture.release()
-        this.waiting = null
+        for (const [id, entry] of [...this.entries]) {
+            entry.alpha = ""
+            this.dropText(entry)
+            if (!entry.leaving) continue
+            // it is gone from the screen already
+            this.entries.delete(id)
+            entry.leaving()
+        }
         for (const seq of [...this.held.keys()]) this.release(seq)
+        if (!this.entries.size) this.stopped = true
     }
 }

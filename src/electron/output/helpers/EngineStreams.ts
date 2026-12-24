@@ -2,7 +2,8 @@
 
 type Size = { width: number; height: number }
 export type Served = { id: string; captures?: { [key: string]: boolean }; ndi: boolean; invisible: boolean; transparent: boolean; size?: Size; fps: number }
-export type EngineStream = { id: string; width: number; height: number; fps: number }
+/** output: whose picture it is */
+export type EngineStream = { id: string; output: string; width: number; height: number; fps: number }
 
 /** the engine hands its finished pictures to NDI only, and they have no transparency */
 export function engineCanServe(o: Served) {
@@ -17,6 +18,6 @@ export function follows(o: Served, screen: Size) {
     return o.invisible && wantsPictures(o) && engineCanServe(o) && o.size!.width <= screen.width && o.size!.height <= screen.height
 }
 
-export function engineStreams(outputs: Served[]): EngineStream[] {
-    return outputs.filter(wantsPictures).map((o) => ({ id: o.id, width: o.size!.width, height: o.size!.height, fps: o.fps }))
+export function engineStreams(output: string, members: Served[]): EngineStream[] {
+    return members.filter(wantsPictures).map((o) => ({ id: o.id, output, width: o.size!.width, height: o.size!.height, fps: o.fps }))
 }

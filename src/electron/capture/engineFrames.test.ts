@@ -48,6 +48,7 @@ function setup({ up = true } = {}) {
     }
     const frames = new EngineFrames(io, events)
     const say = async (m: any) => {
+        if (m.type === "frame") m = { memory: "mem-1", ...m }
         socket.emit("data", JSON.stringify(m) + "\n")
         await vi.advanceTimersByTimeAsync(0)
     }
@@ -64,7 +65,7 @@ describe("EngineFrames", () => {
         const t = setup()
         t.frames.connect("engine-frames", ["main"])
         await wait(0)
-        expect(t.said).toEqual([{ type: "hello", v: 1 }])
+        expect(t.said).toEqual([{ type: "hello", v: 2 }])
         t.state.instant = false
         await t.say(RING)
         expect(t.io.map).toHaveBeenCalledWith("mem-1", 32)
@@ -73,7 +74,7 @@ describe("EngineFrames", () => {
         expect(t.said).toHaveLength(1)
         expect(t.events.picture).not.toHaveBeenCalled()
         await t.reads[0].finish()
-        expect(t.said[1]).toEqual({ type: "frameDone", id: "main", slot: 2 })
+        expect(t.said[1]).toEqual({ type: "frameDone", id: "main", slot: 2, memory: "mem-1" })
         expect(t.seen).toEqual(["connected engine-frames", "main 3 2x2@50"])
     })
 
@@ -99,7 +100,7 @@ describe("EngineFrames", () => {
         await t.say(RING)
         await t.say({ type: "frame", id: "main", slot: 1 })
         await t.reads[0].finish(true)
-        expect(t.said.at(-1)).toEqual({ type: "frameDone", id: "main", slot: 1 })
+        expect(t.said.at(-1)).toEqual({ type: "frameDone", id: "main", slot: 1, memory: "mem-1" })
         expect(t.events.discard).toHaveBeenCalledTimes(1)
         expect(t.events.picture).not.toHaveBeenCalled()
     })
@@ -126,7 +127,10 @@ describe("EngineFrames", () => {
         expect(t.io.map).toHaveBeenCalledTimes(1)
         await t.say({ ...RING, memory: "mem-2" })
         expect([...t.mapped]).toEqual(["mem-2"])
+        // said before the change
         await t.say({ type: "frame", id: "main", slot: 0 })
+        expect(t.reads).toHaveLength(0)
+        await t.say({ type: "frame", id: "main", slot: 0, memory: "mem-2" })
         expect(t.reads[0].at).toBe("mem-2@0")
         await t.say({ type: "frame", id: "nobody", slot: 0 })
         expect(t.reads).toHaveLength(1)
@@ -166,7 +170,7 @@ describe("EngineFrames", () => {
         t.state.up = true
         await wait(150)
         await t.say({ ...RING, memory: "mem-9" })
-        await t.say({ type: "frame", id: "main", slot: 3 })
+        await t.say({ type: "frame", id: "main", slot: 3, memory: "mem-9" })
         expect(t.seen.at(-1)).toBe("main 4 2x2@50")
     })
 
