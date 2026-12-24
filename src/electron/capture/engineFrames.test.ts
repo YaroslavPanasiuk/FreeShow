@@ -144,16 +144,30 @@ describe("EngineFrames", () => {
         await wait(200)
         expect(t.events.again).not.toHaveBeenCalled() // nothing to repeat yet
         await t.say({ type: "frame", id: "main", slot: 0 })
-        await wait(29)
+        await wait(49)
         expect(t.events.again).not.toHaveBeenCalled()
         await t.say({ type: "frame", id: "main", slot: 1 })
-        await wait(29)
+        await wait(49)
         expect(t.events.again).not.toHaveBeenCalled()
         await wait(101)
         expect(t.events.again).toHaveBeenCalledTimes(6)
         t.frames.forget("main")
         await wait(200)
         expect(t.events.again).toHaveBeenCalledTimes(6)
+    })
+
+    it("sends nothing twice when pictures only come unevenly", async () => {
+        const t = setup()
+        t.frames.connect("engine-frames", ["main"])
+        await wait(0)
+        await t.say(RING)
+        // 50 a second on average, as they arrive on a busy PC
+        for (let i = 0; i < 100; i++) {
+            await t.say({ type: "frame", id: "main", slot: i % 3 })
+            await wait(i % 2 ? 6 : 34)
+        }
+        expect(t.events.picture).toHaveBeenCalledTimes(100)
+        expect(t.events.again).not.toHaveBeenCalled()
     })
 
     it("frees the memory when the engine is lost, goes on repeating and comes back to a new engine", async () => {

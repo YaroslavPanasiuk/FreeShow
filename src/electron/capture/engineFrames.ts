@@ -165,7 +165,8 @@ export class EngineFrames<B extends { buf: Buffer }> {
         this.say({ type: "frameDone", id, slot, memory: ring.memory })
         if (!complete) return this.events.discard(id, buffer)
         this.events.picture(id, buffer, { width: ring.width, height: ring.height, fps: ring.fps })
-        this.repeatLater(id, 1500 / ring.fps, 1000 / ring.fps)
+        // on a busy PC they often come one and a half intervals apart; repeating then would send one too many
+        this.repeatLater(id, 2500 / ring.fps, 1000 / ring.fps)
     }
 
     private repeatLater(id: string, wait: number, step: number) {
