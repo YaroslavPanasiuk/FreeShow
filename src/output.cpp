@@ -167,6 +167,11 @@ bool Output::show(std::string& error) {
 }
 
 void Output::hide() {
+    if (onScreen && window) {
+        // Its last picture leaves the screen first. Otherwise the flush below waits for that and keeps the other outputs from drawing.
+        ShowWindow(window, SW_HIDE);
+        Sleep((DWORD)(2500 / counters.refreshHz));
+    }
     if (ready) CloseHandle(ready);
     ready = nullptr;
     chain.Reset();
