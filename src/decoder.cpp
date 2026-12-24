@@ -1,5 +1,6 @@
 #include "decoder.h"
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -265,12 +266,14 @@ std::shared_ptr<VideoFrame> Decoder::frameAt(int64_t index) {
 }
 
 std::shared_ptr<VideoFrame> Decoder::waitFor(int64_t index, int timeoutMs) {
-    {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    for (;;) {
+        auto f = frameAt(index); // also lets the earlier frames go, so the decoder can move on
+        if (f && f->index >= index) return f;
         std::unique_lock g(impl->m);
-        auto ready = [&] { return !impl->counters.error.empty() || (impl->current && impl->current->index >= index) || (!impl->queue.empty() && impl->queue.back()->index >= index); };
-        if (!impl->changed.wait_for(g, std::chrono::milliseconds(timeoutMs), ready)) return nullptr;
+        const bool more = impl->changed.wait_until(g, until, [&] { return !impl->counters.error.empty() || !impl->queue.empty(); });
+        if (!more || (impl->queue.empty() && !impl->counters.error.empty())) return nullptr;
     }
-    return frameAt(index);
 }
 
 ClipInfo Decoder::info() const {

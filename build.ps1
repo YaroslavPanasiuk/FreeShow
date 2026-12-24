@@ -12,4 +12,4 @@ cmake -S $PSScriptRoot -B "$PSScriptRoot\build" -G Ninja -DCMAKE_BUILD_TYPE=RelW
 if ($LASTEXITCODE) { exit 1 }
 cmake --build "$PSScriptRoot\build"
 if ($LASTEXITCODE) { exit 1 }
-if (-not $NoTest) { ctest --test-dir "$PSScriptRoot\build" --output-on-failure $(if ($Only) { "-R", $Only }); exit $LASTEXITCODE }
+if (-not $NoTest) { ctest --test-dir "$PSScriptRoot\build" --output-on-failure -j 2 $(if ($Only) { "-R", $Only }); exit $LASTEXITCODE }
