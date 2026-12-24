@@ -68,9 +68,10 @@ void Player::clock(const ClockMsg& c) {
     sound = c.sound;
     soundTime = c.time;
     soundNew = true;
+    const bool ended = decoder && decoder->stats().ended; // before the loop is switched on, which wakes the decoder
     if (decoder) decoder->setLoop(loop);
     if (c.jump) seek(c.time);
-    else if (looped && decoder && decoder->stats().ended) seek(0);
+    else if (looped && ended) seek(0);
     else if (stopped && waiting && started) seek(c.time); // the jump under way aims at a moving time
     if (resumed) restart = true;
 }

@@ -142,9 +142,13 @@ int main(int argc, char** argv) {
         int n = -1;
         s.run(1.5, [&](auto& shown) { n = s.number(shown[0]); });
         CHECK(n == 999, "ends with frame %d", n);
+        // a jump aims at real time, which can be ahead of the refreshes counted here when the computer is busy
+        const auto real = std::chrono::steady_clock::now();
         s.layers.clock(clockOf(1, 20, false, false, true), s.seconds());
         s.run(1, [&](auto& shown) { n = s.number(shown[0]); });
-        CHECK(n > 10 && n < 60, "after switching the loop on: frame %d", n);
+        const double passed = std::chrono::duration<double>(std::chrono::steady_clock::now() - real).count();
+        std::printf("loop on: frame %d after %.2f s\n", n, passed);
+        CHECK(n > 10 && n < passed * 50 + 10, "after switching the loop on: frame %d after %.2f s", n, passed);
     }
     const std::string withSound = (std::filesystem::temp_directory_path() / "fsengine_sound.mp4").string();
     std::system(("ffmpeg -v error -y -i \"" + A + "\" -f lavfi -i sine=440 -c:v copy -c:a aac -shortest \"" + withSound + "\"").c_str());
