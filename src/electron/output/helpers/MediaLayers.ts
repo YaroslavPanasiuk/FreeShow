@@ -29,8 +29,8 @@ export class MediaLayers {
 
     /** layers are bottom to top */
     static update(outputId: string, layers: Layer[], fill: number[], at = 0) {
-        if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill, at)
         this.wishes.set(outputId, { layers, fill })
+        if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill, at)
         if (Engine.feeds(outputId)) return this.clear(outputId)
         this.hook()
         if (STATS) console.info(`[MEDIA] ${outputId} shows ${layers.map((l) => `${path.basename(l.path)}@${l.alpha}`).join(", ") || "no media layer"}`)
@@ -52,6 +52,13 @@ export class MediaLayers {
     static refresh(outputId: string) {
         const wish = this.wishes.get(outputId)
         if (wish) this.update(outputId, wish.layers, wish.fill)
+    }
+
+    /** the native engine draws this output's videos from now on, for the page that is there already */
+    static toEngine(outputId: string) {
+        this.clear(outputId)
+        const { layers, fill } = this.wishes.get(outputId) || { layers: [], fill: [0, 0, 0] }
+        Engine.scene(outputId, layers, fill, 0)
     }
 
     /** its videos are playing and have faded in; the first pictures of a new window are still black */

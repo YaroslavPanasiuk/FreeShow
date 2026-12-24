@@ -25,6 +25,8 @@ export class RenderGroups {
     /** called with every output whose source changed: (id, previous renderer, new renderer) */
     static onMembership: ((changes: { id: string; from: string; to: string }[]) => void) | null = null
     static onChanged: (() => void) | null = null
+    /** what an output is to look like may have changed */
+    static onLooks: (() => void) | null = null
 
     static getConfig(id: string): Output | undefined {
         return this.configs.get(id)
@@ -86,6 +88,12 @@ export class RenderGroups {
     static setLeaders(ids: string[], takes: (leader: string, id: string) => boolean = () => true) {
         this.leaders = { ids, takes }
         this.recompute()
+    }
+
+    /** the same settings and content, whether or not their pages are there yet; null: not known */
+    static sameLook(a: string, b: string): boolean | null {
+        const [ka, kb] = [this.groupKey(a), this.groupKey(b)]
+        return ka === null || kb === null ? null : ka === kb
     }
 
     /** what the leaders can serve has changed */
@@ -214,6 +222,7 @@ export class RenderGroups {
             if (from !== to) changes.push({ id, from, to })
         }
         this.renderer = next
+        this.onLooks?.()
         if (!changes.length) return
         if (process.env.FS_CAP_STATS) for (const c of changes) console.info(`[GROUP] ${c.id}: ${c.from === c.id ? "own page" : c.from} -> ${c.to === c.id ? "own page" : c.to}`)
         this.onMembership?.(changes)

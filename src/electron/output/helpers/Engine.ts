@@ -3,13 +3,14 @@ import { app, screen } from "electron"
 import path from "node:path"
 import { toApp } from "../.."
 import { OUTPUT } from "../../../types/Channels"
+import { CaptureHelper } from "../../capture/CaptureHelper"
 import { SenderThread } from "../../capture/SenderThread"
 import { NdiSender } from "../../ndi/NdiSender"
 import { OutputHelper } from "../OutputHelper"
 import { ENGINE_PROGRAM, EngineHost, logEngine } from "./EngineHost"
 import type { EngineFit } from "./EngineLink"
 import { EnginePictures } from "./EnginePictures"
-import { engineCanServe, engineStreams, follows, type Served } from "./EngineStreams"
+import { engineCanServe, engineStreams, follows, ownPictures, type Served } from "./EngineStreams"
 import { EngineVideos, type VideoLayer } from "./EngineVideos"
 import { MediaLayers } from "./MediaLayers"
 import { OutputLifecycle } from "./OutputLifecycle"
@@ -18,17 +19,19 @@ import { SharedFrames } from "./SharedFrames"
 
 // Prototype, off unless FS_ENGINE holds the path of the native output engine (Windows only).
 // The engine plays the background videos and shows the outputs that fill a screen; the capture surface of each output draws the rest.
+// A hidden NDI output takes the picture of a screen that looks the same, or else the engine draws one for it.
 
 const MAX_SCREENS = 4 // as many as the engine takes
 // without a preview only a last picture is needed, for the moment when the engine ends unexpectedly
 const LAST_PICTURE = { width: 640, every: 500 }
 const PREVIEW_EVERY_MS = 30
 const SCENE_WITHIN_MS = 500 // its videos come right after a page is complete
+const LOOKS_AFTER_MS = 300 // a change of content reaches the outputs one after the other
 const ALIVE_EVERY_MS = 500 // as an output window does (sharedFrames.ts)
 
 type Layer = VideoLayer & { alpha: number }
-/** size: in real pixels; files: the videos it shows; shown: the engine has its complete picture on screen; told: when its window last got a picture */
-type Entry = { id: string; display: Display; size: { width: number; height: number }; files: string[]; shown: boolean; told: number; sceneKnown: boolean; textSize: string }
+/** display: null for a hidden output; size: in real pixels; files: the videos it shows; shown: the engine has its complete picture on screen; told: when its window last got a picture */
+type Entry = { id: string; display: Display | null; size: { width: number; height: number }; fps: number; files: string[]; shown: boolean; told: number; sceneKnown: boolean; textSize: string }
 
 export class Engine {
     private static outputs = new Map<string, Entry>()
@@ -42,6 +45,7 @@ export class Engine {
     private static fed = new Map<string, string>()
     private static sending = ""
     private static alive: NodeJS.Timeout | null = null
+    private static looking: NodeJS.Timeout | null = null
 
     private static videos = new EngineVideos()
     private static pictures = new EnginePictures((width) => this.askPictures(width))
@@ -85,7 +89,7 @@ export class Engine {
         return engineCanServe(this.served(outputId))
     }
 
-    /** a hidden NDI output that gets the picture of one of the engine's screens, so it needs no video of its own */
+    /** a hidden NDI output that gets the picture of another engine output, so it needs no video of its own */
     static feeds(outputId: string) {
         return !!this.sourceOf(outputId)
     }
@@ -114,6 +118,49 @@ export class Engine {
         })
         this.host.link?.setStreams(streams)
         this.send(streams.map((s) => s.id))
+        this.looksChanged()
+    }
+
+    /** the hidden outputs may need a picture of their own now, or none any more */
+    static looksChanged() {
+        if (!ENGINE_PROGRAM || this.looking || !this.outputs.size) return
+        this.looking = setTimeout(() => {
+            this.looking = null
+            this.shareOut()
+        }, LOOKS_AFTER_MS)
+    }
+
+    private static shareOut() {
+        const [screens, hidden] = [true, false].map((s) => [...this.outputs.values()].filter((o) => !!o.display === s))
+        const all = OutputHelper.getKeys().filter((id) => !this.refused.has(id)).map((id) => this.served(id))
+        const own = ownPictures(all, screens, (a, b) => RenderGroups.sameLook(a, b), hidden.map((o) => o.id))
+        for (const { id, size, fps } of hidden) {
+            const now = this.served(id).size
+            // another size or rate is another output for the engine
+            if (!own.includes(id) || now?.width !== size.width || now.height !== size.height || fps !== CaptureHelper.configuredFramerate(id)) this.leave(id)
+        }
+        for (const id of own) if (!this.active(id)) this.beginHidden(id)
+    }
+
+    private static beginHidden(outputId: string) {
+        const size = this.served(outputId).size!
+        const fps = CaptureHelper.configuredFramerate(outputId)
+        OutputLifecycle.handover.end(outputId)
+        this.fed.delete(outputId)
+        this.enter({ id: outputId, display: null, size: { width: size.width, height: size.height }, fps })
+        this.host.add({ id: outputId, size: [size.width, size.height], fps })
+        this.lead()
+        // its page is there already and goes on drawing everything but the video
+        MediaLayers.toEngine(outputId)
+        this.updateStreams()
+        SharedFrames.refresh(outputId)
+        OutputLifecycle.requestRepaint(outputId)
+    }
+
+    private static enter(output: Pick<Entry, "id" | "display" | "size" | "fps">) {
+        if (!this.outputs.size) this.askPictures(this.pictures.width)
+        this.outputs.set(output.id, { ...output, files: [], shown: false, told: 0, sceneKnown: false, textSize: "" })
+        this.alive ??= setInterval(() => [...this.outputs.values()].some((o) => o.shown) && this.pictures.alive(), ALIVE_EVERY_MS)
     }
 
     /** its own page is complete */
@@ -133,6 +180,8 @@ export class Engine {
     /** these outputs show another page now, or their own again */
     static groupsChanged(ids: string[]) {
         if (!ENGINE_PROGRAM) return
+        // before its own page starts a video that it does not need
+        if (ids.some((id) => !this.active(id) && !this.sourceOf(id))) this.shareOut()
         for (const id of ids) {
             if (this.active(id)) continue
             const source = this.sourceOf(id)
@@ -170,16 +219,14 @@ export class Engine {
         if (this.gaveUp || this.active(outputId) || !output?.window || output.window.isDestroyed() || !output.window.isVisible()) return
         if (output.invisible || !this.canServe(outputId) || !OutputLifecycle.mediaLayersAvailable()) return
         const display = screen.getAllDisplays().find((d) => d.bounds.x === bounds.x && d.bounds.y === bounds.y && d.bounds.width === bounds.width && d.bounds.height === bounds.height)
-        if (!display || this.outputs.size >= MAX_SCREENS) return
+        if (!display || [...this.outputs.values()].filter((o) => o.display).length >= MAX_SCREENS) return
 
         const area = screen.dipToScreenRect(null, display.bounds)
         // made for a capture or for sharing; the engine needs it in the size of the screen
         OutputLifecycle.handover.end(outputId)
         OutputLifecycle.destroyCaptureSurface(outputId)
-        if (!this.outputs.size) this.askPictures(this.pictures.width)
-        this.outputs.set(outputId, { id: outputId, display, size: { width: Math.round(area.width), height: Math.round(area.height) }, files: [], shown: false, told: 0, sceneKnown: false, textSize: "" })
+        this.enter({ id: outputId, display, size: { width: Math.round(area.width), height: Math.round(area.height) }, fps: display.displayFrequency })
         this.host.add({ id: outputId, at: [Math.round(area.x + area.width / 2), Math.round(area.y + area.height / 2)] })
-        this.alive ??= setInterval(() => [...this.outputs.values()].some((o) => o.shown) && this.pictures.alive(), ALIVE_EVERY_MS)
         // this page draws everything but the video; the window behind the engine goes on by itself
         OutputLifecycle.createCaptureSurface(outputId)
         if (output.captureOptions) output.captureOptions.window = OutputHelper.renderWindow(output) || output.window
@@ -216,7 +263,7 @@ export class Engine {
     // the normal window plays no video while the engine shows it; the last picture stands there until it has to go on
     private static tellWindow(entry: Entry) {
         entry.told = Date.now()
-        const window = OutputHelper.getOutput(entry.id)?.window
+        const window = entry.display && OutputHelper.getOutput(entry.id)?.window
         if (!window || window.isDestroyed()) return
         window.webContents.send(OUTPUT, { channel: "ENGINE_SHOWS", data: { outputId: entry.id, active: entry.shown, pictures: this.pictures.of(entry.id) } })
     }
@@ -281,12 +328,14 @@ export class Engine {
         if (!ENGINE_PROGRAM) return
         this.newRequest(outputId)
         if (!staysVisible) this.refused.delete(outputId)
+        // a hidden one stays as long as there is a screen, whatever is switched on or off
+        if (this.outputs.get(outputId)?.display === null && !closing && this.canServe(outputId)) return
         this.leave(outputId, { staysVisible, closing })
     }
 
     /** maybe to another screen */
     static moved(outputId: string, bounds: Rectangle) {
-        if (!this.active(outputId)) return
+        if (!this.display(outputId)) return
         this.stop(outputId)
         this.start(outputId, bounds)
     }
@@ -302,7 +351,8 @@ export class Engine {
         const entry = this.outputs.get(outputId)
         if (!entry) return
         const showsVideo = entry.files.length > 0
-        const ready = staysVisible && entry.shown && showsVideo ? new Promise<void>((resolve) => this.windowReady.set(outputId, resolve)) : undefined
+        const hidden = !entry.display
+        const ready = staysVisible && !hidden && entry.shown && showsVideo ? new Promise<void>((resolve) => this.windowReady.set(outputId, resolve)) : undefined
         this.outputs.delete(outputId)
         const gone = this.host.remove(outputId, ready).then(() => {
             if (this.stopping.get(outputId) === gone) this.stopping.delete(outputId)
@@ -317,8 +367,17 @@ export class Engine {
         }
         this.lead()
         this.updateStreams()
-        OutputLifecycle.destroyCaptureSurface(outputId)
-        if (!closing) OutputLifecycle.engineLeft(outputId, showsVideo)
+        if (!hidden) {
+            OutputLifecycle.destroyCaptureSurface(outputId)
+            if (!closing) OutputLifecycle.engineLeft(outputId, showsVideo)
+            // none of them stays without a screen
+            this.shareOut()
+        } else if (!closing && !this.sourceOf(outputId)) {
+            // its receivers keep the last picture until its page has its own video
+            MediaLayers.refresh(outputId)
+            OutputLifecycle.updateRenderBackground(outputId)
+            OutputLifecycle.handover.hold(outputId, () => MediaLayers.complete(outputId))
+        }
     }
 
     /** FreeShow's playing states, also while no engine runs, for the next one */
@@ -338,7 +397,8 @@ export class Engine {
 
     // only to the page that draws the text: the window behind has no media layers
     private static tick(outputId: string, slot: number) {
-        const page = OutputHelper.getOutput(outputId)?.captureWindow
+        const output = OutputHelper.getOutput(outputId)
+        const page = this.display(outputId) ? output?.captureWindow : output?.window
         if (page && !page.isDestroyed()) page.webContents.send(OUTPUT, { channel: "MEDIA_TICK", data: { outputId, slot } })
     }
 }

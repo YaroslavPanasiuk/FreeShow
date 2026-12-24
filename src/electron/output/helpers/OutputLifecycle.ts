@@ -54,6 +54,7 @@ export class OutputLifecycle {
     static initListeners() {
         RenderGroups.onChanged = () => toApp(OUTPUT, { channel: "RENDER_GROUPS", data: RenderGroups.snapshot() })
         RenderGroups.onMembership = (changes) => this.applyMembership(changes)
+        RenderGroups.onLooks = () => Engine.looksChanged()
         this.watchPreviewSubscribers()
 
         screen.on("display-metrics-changed", () => {
@@ -695,7 +696,7 @@ export class OutputLifecycle {
 
     // a presenting window needs frames at its display's refresh rate
     static presentFps(id: string): number {
-        if (!OutputPresenter.isPresenting(id) && !Engine.active(id)) return 0
+        if (!OutputPresenter.isPresenting(id) && !Engine.display(id)) return 0
         const bounds = OutputHelper.getOutput(id)?.intendedBounds
         try {
             const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()

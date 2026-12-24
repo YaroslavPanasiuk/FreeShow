@@ -68,6 +68,22 @@ describe("RenderGroups", () => {
         expect(shownBy().e).not.toBe("b")
     })
 
+    it("tells whether two outputs are to look the same, also before their pages do", () => {
+        add("a", "b")
+        const looks = vi.fn()
+        RenderGroups.onLooks = looks
+        expect(RenderGroups.sameLook("a", "b")).toBe(true)
+        RenderGroups.setPageState("b", true, "", RenderGroups.stamp("b"))
+        expect(RenderGroups.sameLook("a", "b")).toBe(true)
+        RenderGroups.updateConfig("b", { ...config, style: "other" })
+        expect(RenderGroups.sameLook("a", "b")).toBe(false)
+        expect(looks).toHaveBeenCalled()
+        RenderGroups.register("c", { ...config })
+        all.push("c")
+        expect(RenderGroups.sameLook("a", "c")).toBe(null)
+        RenderGroups.onLooks = null
+    })
+
     it("other groups do not notice the leader", () => {
         add("a", "b")
         sign({ c: "other", d: "other" })
