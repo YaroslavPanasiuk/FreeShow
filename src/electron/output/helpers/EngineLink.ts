@@ -13,6 +13,8 @@ export interface EngineEvents {
     connected(): void
     /** the connection broke; a new one or "failed" follows */
     lost(): void
+    /** its window is on screen with a complete picture */
+    shown(): void
     /** the first frame of this video is on screen */
     playing(path: string): void
     /** the engine cannot be used; called once, nothing is sent afterwards */
@@ -27,6 +29,7 @@ const RETRY_MS = 100
 const ANSWER_WITHIN_MS = 5000
 const RELEASE_AFTER_MS = 1000
 const MAX_IN_FLIGHT = 2
+const HAND_BACK_WITHIN_MS = 1500
 // one crash is repaired, the second within a minute is not
 const STARTS_ALLOWED = 2
 const STARTS_WINDOW_MS = 60_000
@@ -34,7 +37,7 @@ const STARTS_WINDOW_MS = 60_000
 export class EngineLink {
     private socket: Duplex | null = null
     private scene = ""
-    private pictures = 0
+    private pictures = ""
     private seq = 0
     private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
     private waiting: { texture: EngineTexture; handle: string; width: number; height: number } | null = null
@@ -58,11 +61,12 @@ export class EngineLink {
         this.write(scene)
     }
 
-    /** small copies of the video, this wide; 0 for none */
-    setPictures(width: number) {
-        if (width === this.pictures) return
-        this.pictures = width
-        this.write(JSON.stringify({ type: "pictures", width }))
+    /** small copies of the video, this wide and at least so many ms apart */
+    setPictures(width: number, every: number) {
+        const pictures = JSON.stringify({ type: "pictures", width, every })
+        if (pictures === this.pictures) return
+        this.pictures = pictures
+        this.write(pictures)
     }
 
     /** takes over the texture and releases it exactly once */
@@ -79,19 +83,28 @@ export class EngineLink {
         this.write(JSON.stringify({ type: "text", seq, handle, width, height }))
     }
 
-    /** ends the engine too */
-    stop() {
+    /** ends the engine too; with ready it stays on screen until then, but not for long */
+    async stop(ready?: Promise<unknown>) {
         if (this.stopped) return
+        const socket = this.socket
+        if (ready && socket) {
+            // nothing else is sent or reported
+            this.end(false)
+            await Promise.race([ready, new Promise((r) => setTimeout(r, HAND_BACK_WITHIN_MS))])
+            if (!socket.destroyed) socket.write(JSON.stringify({ type: "quit" }) + "\n")
+            socket.end()
+            return
+        }
         this.write(JSON.stringify({ type: "quit" }))
         this.end()
     }
 
-    private end() {
+    private end(close = true) {
         this.stopped = true
         if (this.retry) clearTimeout(this.retry)
         const socket = this.socket
         this.dropConnection()
-        socket?.end()
+        if (close) socket?.end()
     }
 
     private fail(reason: string) {
@@ -119,7 +132,7 @@ export class EngineLink {
             this.lostAt = Infinity
             this.write(JSON.stringify({ type: "hello", v: 1 }))
             if (this.scene) this.write(this.scene)
-            if (this.pictures) this.write(JSON.stringify({ type: "pictures", width: this.pictures }))
+            if (this.pictures) this.write(this.pictures)
             this.events.connected()
         })
         socket.on("data", (data: Buffer | string) => {
@@ -171,7 +184,8 @@ export class EngineLink {
             this.release(msg.seq)
             if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card")
             else if (msg.error) this.events.log(`text refused: ${msg.error}`)
-        } else if (msg.type === "playing") this.events.playing(msg.path)
+        } else if (msg.type === "shown") this.events.shown()
+        else if (msg.type === "playing") this.events.playing(msg.path)
         else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
         else if (msg.type === "error") {
             this.events.log(`${msg.what}: ${msg.message}`)

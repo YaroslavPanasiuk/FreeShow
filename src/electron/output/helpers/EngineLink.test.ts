@@ -6,7 +6,7 @@ import { EngineLink } from "./EngineLink"
 function setup({ alreadyRunning = false, starts = true, answers = true } = {}) {
     const sent: any[] = []
     const log: string[] = []
-    const events = { connected: vi.fn(), lost: vi.fn(), playing: vi.fn(), failed: vi.fn(), log: (t: string) => log.push(t) }
+    const events = { connected: vi.fn(), lost: vi.fn(), shown: vi.fn(), playing: vi.fn(), failed: vi.fn(), log: (t: string) => log.push(t) }
     let up = alreadyRunning
     let socket: any = null
     const io = {
@@ -88,23 +88,61 @@ describe("EngineLink", () => {
 
     it("asks for small pictures, again after a crash, and tells when the engine is lost", async () => {
         const t = setup()
-        t.link.setPictures(640)
+        t.link.setPictures(640, 30)
         await wait(150)
         expect(t.sent).toEqual([
             { type: "hello", v: 1 },
-            { type: "pictures", width: 640 }
+            { type: "pictures", width: 640, every: 30 }
         ])
-        t.link.setPictures(640)
+        t.link.setPictures(640, 30)
         expect(t.sent.length).toBe(2)
         expect(t.events.lost).not.toHaveBeenCalled()
         t.crash()
         expect(t.events.lost).toHaveBeenCalledTimes(1)
         await wait(250)
         expect(t.types()).toEqual(["hello", "pictures", "hello", "pictures"])
-        t.link.setPictures(0)
-        expect(t.sent[4]).toEqual({ type: "pictures", width: 0 })
+        t.link.setPictures(640, 1000)
+        expect(t.sent[4]).toEqual({ type: "pictures", width: 640, every: 1000 })
         t.link.stop()
         expect(t.events.lost).toHaveBeenCalledTimes(1)
+    })
+
+    it("tells when the engine's window is on screen, after every start", async () => {
+        const t = setup()
+        await wait(150)
+        expect(t.events.shown).not.toHaveBeenCalled()
+        t.answer({ type: "shown" })
+        t.crash()
+        await wait(250)
+        expect(t.events.shown).toHaveBeenCalledTimes(1)
+        t.answer({ type: "shown" })
+        expect(t.events.shown).toHaveBeenCalledTimes(2)
+    })
+
+    it("keeps the engine on screen until the normal window is ready, or for 1.5 seconds", async () => {
+        for (const readyAfter of [400, 60_000]) {
+            const t = setup()
+            await wait(150)
+            const ended = vi.fn()
+            void t.link.stop(new Promise((r) => setTimeout(r, readyAfter))).then(ended)
+            t.link.setScene("C:/other.mp4", [0, 0, 0])
+            await wait(Math.min(readyAfter, 1500) - 10)
+            expect(t.types()).toEqual(["hello"])
+            expect(ended).not.toHaveBeenCalled()
+            await wait(20)
+            expect(t.types()).toEqual(["hello", "quit"])
+            expect(ended).toHaveBeenCalledTimes(1)
+        }
+    })
+
+    it("does not start the engine again when it ends while handing back", async () => {
+        const t = setup()
+        await wait(150)
+        void t.link.stop(new Promise(() => {}))
+        t.crash()
+        await wait(3000)
+        expect(t.io.launch).toHaveBeenCalledTimes(1)
+        expect([t.events.lost, t.events.failed].map((e) => e.mock.calls.length)).toEqual([0, 0])
     })
 
     it("gives up after the second crash within a minute, once", async () => {

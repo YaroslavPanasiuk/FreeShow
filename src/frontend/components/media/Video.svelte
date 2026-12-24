@@ -1,12 +1,14 @@
 <script lang="ts">
-    import { createEventDispatcher, onDestroy, onMount } from "svelte"
+    import { createEventDispatcher, onDestroy, onMount, tick } from "svelte"
+    import { OUTPUT } from "../../../types/Channels"
     import type { MediaStyle } from "../../../types/Main"
-    import { currentWindow, media, outputs, playingVideoState, renderGroups } from "../../stores"
+    import { currentWindow, engineShows, media, outputs, playingVideoState, renderGroups } from "../../stores"
     import { findGroupRendererId, getMirrorVideo, MirrorCloneDrawer, MirrorRegistration, mirrorRegistryTick, mirrorVideoKey } from "./video/mirrorVideoRegistry"
     import { enableSubtitle, encodeFilePath, isVideoSupported } from "../helpers/media"
     import { sharedPictureWidth, type SharedFrame } from "./video/sharedFrames"
     import { sharedFramesClient, sharedFramesSource } from "./video/sharedFramesLink"
     import type { SharedFrameMode } from "./video/sharedFramesClient"
+    import { send } from "../../utils/request"
     import { SoftLoopSync } from "./video/softLoop"
     import { clampPlaybackRate, clearVideoSyncState, syncVideoToAudio, videoSync } from "./video/videoSync"
 
@@ -23,6 +25,7 @@
     export let mirror = false
     export let fadingOut = false
     export let pauseCenter = false
+    export let byEngine = false
 
     let dispatch = createEventDispatcher()
 
@@ -115,16 +118,47 @@
     function setSharedMode(mode: SharedFrameMode) {
         if (mode === sharedMode) return
         if (mode === "shared") {
-            // free the decoder now, not at GC
-            if (video) {
-                clearVideoSyncState(video)
-                video.pause()
-                video.removeAttribute("src")
-                video.load()
-            }
+            freeVideo()
             sharedMode = mode
             loaded()
         } else sharedMode = mode
+    }
+
+    // free the decoder now, not at GC
+    function freeVideo() {
+        if (!video) return
+        clearVideoSyncState(video)
+        video.pause()
+        video.removeAttribute("src")
+        video.load()
+    }
+
+    // The native engine shows this video above the window, so it is not played here. When the engine ends, its last picture stays until the video runs again.
+    let withEngine = false
+    let resuming = false
+    let still: SharedFrame | null = null
+    let stillCanvas: HTMLCanvasElement | null = null
+    $: setByEngine(byEngine)
+    function setByEngine(active: boolean) {
+        if (active === withEngine) return
+        withEngine = active
+        resuming = !active
+        const picture = active ? null : $engineShows[outputId]?.picture
+        still = picture?.path === path ? picture : null
+        if (!active) return
+        freeVideo()
+        // the parent listens only once this component exists
+        void tick().then(loaded)
+    }
+    $: if (stillCanvas && still) drawShared(stillCanvas, still)
+    $: if (resuming) awaitFirstFrame(video)
+    function awaitFirstFrame(element: HTMLVideoElement | null) {
+        element?.requestVideoFrameCallback(() => {
+            if (!resuming || element !== video) return
+            resuming = false
+            still = null
+            send(OUTPUT, ["ENGINE_WINDOW_PLAYS"], { outputId })
+        })
     }
 
     $: if (sharedCanvas && sharedFrame) drawShared(sharedCanvas, sharedFrame)
@@ -203,7 +237,7 @@
 
         // a mirror can mount while the video is already playing, so start directly at the current playing time, instead of waiting on videoSync
         const playingKey = `${syncPath || path}_${outputId}`
-        const playingTime = mirror ? $playingVideoState[playingKey]?.currentTime || 0 : 0
+        const playingTime = mirror || resuming ? $playingVideoState[playingKey]?.currentTime || 0 : 0
         if (video && playingTime) video.currentTime = playingTime
 
         dispatch("loaded", true)
@@ -367,7 +401,10 @@
         <canvas class="media" style="width: 100%;height: 100%;filter: {mediaStyle.filter || ''};transform: scale({mediaStyle.flipped ? '-1' : '1'}, {mediaStyle.flippedY ? '-1' : '1'});" bind:this={cloneCanvas} />
     {:else if sharedMode === "shared"}
         <canvas class="media" style={mediaStyleString} bind:this={sharedCanvas} />
-    {:else if videoSupported === true && sharedMode === "own"}
+    {:else if videoSupported === true && sharedMode === "own" && !byEngine}
+        {#if still}
+            <canvas class="media" style="{mediaStyleString}position: absolute;top: 0;left: 0;" bind:this={stillCanvas} />
+        {/if}
         {#if mediaStyle.fit === "blur" && !perfectFit}
             <video class="media" style={mediaStyleBlurString} src={encodeFilePath(path)} bind:this={blurVideo} muted loop={videoData.loop} />
         {/if}

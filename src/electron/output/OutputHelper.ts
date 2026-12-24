@@ -1,3 +1,4 @@
+import { Engine } from "./helpers/Engine"
 import type { Rectangle } from "electron"
 import { toApp } from ".."
 import { OUTPUT } from "../../types/Channels"
@@ -53,6 +54,7 @@ export class OutputHelper {
 
         if (msg.channel === "MEDIA_SOURCE_READY") return MediaLayers.sourceReady(_e.sender)
         if (msg.channel === "SHARED_FRAMES_CONNECT") return SharedFrames.connect(_e.sender, msg.data?.outputId)
+        if (msg.channel === "ENGINE_WINDOW_PLAYS") return Engine.windowPlays(msg.data?.outputId)
         if (msg.channel === "RENDER_BUSY") return OutputHelper.Lifecycle.pageBusy(_e.sender, msg.data)
         if (msg.channel.includes("MAIN")) return toApp(OUTPUT, msg)
         if (msg.channel in outputResponses) return outputResponses[msg.channel as keyof typeof outputResponses](msg.data)

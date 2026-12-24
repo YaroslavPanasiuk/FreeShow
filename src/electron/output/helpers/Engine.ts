@@ -17,17 +17,21 @@ import { SharedFrames } from "./SharedFrames"
 const PROGRAM = process.platform === "win32" ? process.env.FS_ENGINE || "" : ""
 const ALONE_SECONDS = 120 // without FreeShow the picture stays this long
 const PAUSE_MS = 500
+// without a preview only a last picture is needed, for the moment when the engine ends unexpectedly
+const LAST_PICTURE = { width: 640, every: 1000 }
+const PREVIEW_EVERY_MS = 30
 const VENDORS: { [id: number]: string } = { 0x10de: "nvidia", 0x8086: "intel", 0x1002: "amd" }
 
 type Layer = { path: string; mediaStyle?: any; startAt?: number }
-type Running = { id: string; link: EngineLink; video: string | null; display: Display; pictures: EnginePictures; connected: boolean; pictureSocket: net.Socket | null }
+type Running = { id: string; link: EngineLink; video: string | null; display: Display; pictures: EnginePictures; shown: boolean; pictureSocket: net.Socket | null }
 
 export class Engine {
     private static running: Running | null = null
     private static gaveUp = false
     private static hooked = false
     private static requests = new Map<string, number>() // by output; a later start or stop replaces an earlier start
-    private static stoppedAt = 0
+    private static stopping: Promise<unknown> = Promise.resolve()
+    private static videoReady: { outputId: string; resolve: () => void } | null = null
     private static textSize = ""
 
     static active(outputId: string) {
@@ -49,7 +53,7 @@ export class Engine {
         this.hook()
         const request = this.newRequest(outputId)
         // the last engine may still be closing its window and pipe
-        void Promise.all([this.findGpu(), wait(this.stoppedAt + PAUSE_MS - Date.now())]).then(() => {
+        void Promise.all([this.findGpu(), this.stopping]).then(() => {
             if (request === this.requests.get(outputId)) this.begin(outputId, bounds)
         })
     }
@@ -95,6 +99,11 @@ export class Engine {
                     OutputLifecycle.requestRepaint(outputId)
                 },
                 lost: () => this.lost(run),
+                shown: () => {
+                    run.shown = true
+                    this.tellWindow(run)
+                    SharedFrames.refresh(outputId)
+                },
                 // the page waits for this before it lets the last background go
                 playing: () => this.tick(outputId),
                 failed: (reason) => {
@@ -105,15 +114,15 @@ export class Engine {
                 log: (text) => this.log(text)
             }
         )
-        const run: Running = { id: outputId, link, video: null, display, pictures: new EnginePictures((width) => link.setPictures(width)), connected: false, pictureSocket: null }
+        const run: Running = { id: outputId, link, video: null, display, pictures: new EnginePictures((width) => (width ? link.setPictures(width, PREVIEW_EVERY_MS) : link.setPictures(LAST_PICTURE.width, LAST_PICTURE.every))), shown: false, pictureSocket: null }
         this.running = run
+        link.setPictures(LAST_PICTURE.width, LAST_PICTURE.every)
         this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
         // this page draws everything but the video; the window behind the engine goes on by itself
         OutputLifecycle.createCaptureSurface(outputId)
     }
 
     private static connected(run: Running, pipe: string) {
-        run.connected = true
         const socket = net.connect(`\\\\.\\pipe\\${pipe}-pictures`)
         run.pictureSocket = socket
         socket.on(
@@ -125,19 +134,32 @@ export class Engine {
         )
         // without them the pages play the file themselves
         socket.on("error", (err) => this.log(`no small pictures: ${err.message}`))
-        SharedFrames.refresh(run.id)
     }
 
     private static lost(run: Running) {
-        run.connected = false
+        const wasShown = run.shown
+        run.shown = false
+        if (wasShown) this.tellWindow(run)
         run.pictureSocket?.destroy()
         run.pictureSocket = null
         if (this.running === run) SharedFrames.refresh(run.id)
     }
 
+    // the normal window plays no video while the engine shows it, and starts with the last picture when it has to go on
+    private static tellWindow(run: Running) {
+        const window = OutputHelper.getOutput(run.id)?.window
+        if (!window || window.isDestroyed()) return
+        window.webContents.send(OUTPUT, { channel: "ENGINE_SHOWS", data: { outputId: run.id, active: run.shown, picture: run.shown ? null : run.pictures.last } })
+    }
+
+    /** the normal window shows the first frame of its own video again */
+    static windowPlays(outputId: string) {
+        if (this.videoReady?.outputId === outputId) this.videoReady.resolve()
+    }
+
     /** where the preview and stage displays get their pictures while the engine shows the output */
     static picturesOf(outputId: string): EnginePictures | null {
-        return this.active(outputId) && this.running!.connected ? this.running!.pictures : null
+        return this.active(outputId) && this.running!.shown ? this.running!.pictures : null
     }
 
     /** layers are bottom to top; the prototype shows the newest one at full opacity */
@@ -151,6 +173,8 @@ export class Engine {
         const same = video === run.video
         run.video = video
         run.link.setScene(video, fill)
+        // the window's page may have been loaded since
+        if (run.shown) this.tellWindow(run)
         OutputLifecycle.updateRenderBackground(outputId)
         // already on screen, so there will be no "playing"
         if (same && video) this.tick(outputId)
@@ -164,13 +188,15 @@ export class Engine {
         this.running!.link.sendText(texture, handle.readBigUInt64LE().toString(16), width, height)
     }
 
-    /** back to the normal output window, for example because the output is hidden or captured */
-    static stop(outputId: string) {
+    /** back to the normal output window; staysVisible: the engine leaves only when that window has a picture */
+    static stop(outputId: string, staysVisible = false) {
         if (!PROGRAM) return
         this.newRequest(outputId)
         if (!this.active(outputId)) return
-        this.running!.link.stop()
-        this.leave(outputId)
+        const run = this.running!
+        const ready = staysVisible && run.shown && run.video ? new Promise<void>((resolve) => (this.videoReady = { outputId, resolve })) : undefined
+        const ended = run.link.stop(ready)
+        this.leave(outputId, ended)
     }
 
     /** maybe to another screen */
@@ -180,13 +206,13 @@ export class Engine {
         this.start(outputId, bounds)
     }
 
-    private static leave(outputId: string) {
+    private static leave(outputId: string, ended: Promise<unknown> = Promise.resolve()) {
         if (!this.active(outputId)) return
         const run = this.running!
         this.running = null
         this.lost(run)
         SharedFrames.refresh(outputId)
-        this.stoppedAt = Date.now()
+        this.stopping = ended.then(() => wait(PAUSE_MS))
         OutputLifecycle.destroyCaptureSurface(outputId)
     }
 

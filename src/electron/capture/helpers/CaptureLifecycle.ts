@@ -41,7 +41,7 @@ export class CaptureLifecycle {
         }
 
         // the engine cannot be captured yet
-        Engine.stop(id)
+        Engine.stop(id, true)
 
         // a displayed output is captured from a hidden offscreen surface, not capturePage on main.
         // On macOS, skip the offscreen capture surface for recorder-only capture on displayed outputs:

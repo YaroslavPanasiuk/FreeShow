@@ -17,6 +17,8 @@
     export let fadingOut = false
     // decoded in a shared media window; fixed at mount so a playing video never moves between the two
     export let layerable = false
+    // the native engine shows this video above the window
+    export let byEngine = false
     export let pauseCenter = false
 
     export let video: HTMLVideoElement | null = null
@@ -69,7 +71,7 @@
         <MediaLayerSlot {outputId} {path} {mediaStyle} startAt={data.startAt || 0} on:loaded />
     {:else if type === "video"}
         <div class="video">
-            <Video {outputId} {path} syncPath={currentSyncPath || path} bind:video bind:videoData bind:videoTime startAt={data.startAt} {mediaStyle} {animationStyle} {mirror} {fadingOut} {pauseCenter} on:loaded on:ended on:error={reload} />
+            <Video {outputId} {path} syncPath={currentSyncPath || path} bind:video bind:videoData bind:videoTime startAt={data.startAt} {mediaStyle} {animationStyle} {mirror} {fadingOut} {pauseCenter} byEngine={byEngine && !path.startsWith("http")} on:loaded on:ended on:error={reload} />
         </div>
     {:else if type === "image"}
         <div class="image" style="height: 100%;{animationStyle}">
