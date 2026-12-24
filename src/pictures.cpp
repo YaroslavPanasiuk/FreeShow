@@ -1,4 +1,5 @@
 #include "pictures.h"
+#include "renderer.h"
 #include "shader_smallChroma.h"
 #include "shader_smallLuma.h"
 #include "shader_vertex.h"
@@ -7,15 +8,15 @@
 #include <cstring>
 
 namespace {
-// the same places as in shaders.hlsl; the colour factors are not used here
+// the same places as in shaders.hlsl
 struct Constants {
-    float rgb[3][4]{};
+    float rgb[3][4];
     float used[2], lumaTexel[2];
 };
 }
 
 std::string pictureBytes(const Picture& p) {
-    const uint32_t head[6] = {0x43505346, (uint32_t)p.width, (uint32_t)p.height, (p.bt709 ? 1u : 0u) | (p.fullRange ? 2u : 0u), (uint32_t)p.path.size(), (uint32_t)p.nv12.size()};
+    const uint32_t head[5] = {0x43505346, (uint32_t)p.width, (uint32_t)p.height, (uint32_t)p.path.size(), (uint32_t)p.nv12.size()};
     std::string out;
     out.reserve(sizeof head + p.path.size() + p.nv12.size());
     out.append((const char*)head, sizeof head).append(p.path).append((const char*)p.nv12.data(), p.nv12.size());
@@ -93,6 +94,7 @@ void Pictures::take(const VideoFrame& v, const std::string& path, double seconds
     D3D11_TEXTURE2D_DESC size;
     v.nv12->GetDesc(&size);
     Constants k;
+    colourMatrix(v, k.rgb);
     k.used[0] = (float)v.width / size.Width;
     k.used[1] = (float)v.height / size.Height;
     k.lumaTexel[0] = 1.f / size.Width;
@@ -126,7 +128,7 @@ void Pictures::take(const VideoFrame& v, const std::string& path, double seconds
         c.Flush();
     }
     slot.used = true;
-    slot.picture = {path, w, h, v.matrix == Matrix::BT709, v.fullRange, {}};
+    slot.picture = {path, w, h, {}};
     next = (next + 1) % slots.size();
     last = seconds;
     lastIndex = v.index;

@@ -2,6 +2,9 @@
 #include "decoder.h"
 #include <array>
 
+// the factors that turn a frame's YCbCr values into RGB
+void colourMatrix(const VideoFrame& v, float out[3][4]);
+
 // Draws one picture: fill colour, video fitted into it, text on top.
 class Renderer {
   public:

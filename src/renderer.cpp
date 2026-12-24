@@ -10,6 +10,7 @@ struct VideoConstants {
     float rgb[3][4];
     float used[2], lumaTexel[2];
 };
+}
 
 void colourMatrix(const VideoFrame& v, float out[3][4]) {
     const double kr = v.matrix == Matrix::BT709 ? 0.2126 : 0.299, kb = v.matrix == Matrix::BT709 ? 0.0722 : 0.114, kg = 1 - kr - kb;
@@ -23,7 +24,6 @@ void colourMatrix(const VideoFrame& v, float out[3][4]) {
         out[i][2] = (float)cr;
         out[i][3] = (float)(-yScale * yZero - (cb + cr) * cZero);
     }
-}
 }
 
 std::unique_ptr<Renderer> Renderer::create(Device& device, std::string& error) {

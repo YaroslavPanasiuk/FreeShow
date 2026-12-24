@@ -8,11 +8,11 @@
 struct Picture {
     std::string path; // of the video it shows
     int width = 0, height = 0;
-    bool bt709 = true, fullRange = false;
+    // NV12 with the colours coded as in JPEG files, whatever the video uses: Chromium reads that one without rounding away some blue
     std::vector<uint8_t> nv12;
 };
 
-// What goes through the pipe: six numbers (mark, width, height, flags, bytes of the path, bytes of the picture), the path, the picture.
+// What goes through the pipe: five numbers (mark, width, height, bytes of the path, bytes of the picture), the path, the picture.
 std::string pictureBytes(const Picture& p);
 
 // Makes the copies on the graphics card and fetches them without ever waiting for it.

@@ -16,11 +16,11 @@ static std::optional<Picture> arrives(Pictures& p) {
 }
 
 static std::array<int, 3> rgbAt(const Picture& p, int x, int y) {
-    const double Y = (p.nv12[y * p.width + x] - 16) * 255.0 / 219;
+    const double Y = p.nv12[y * p.width + x];
     const uint8_t* c = &p.nv12[p.width * p.height + y / 2 * p.width + x / 2 * 2];
-    const double cb = (c[0] - 128) * 255.0 / 224, cr = (c[1] - 128) * 255.0 / 224;
+    const double cb = c[0] - 128, cr = c[1] - 128;
     const auto to8 = [](double v) { return (int)std::lround(std::clamp(v, 0.0, 255.0)); };
-    return {to8(Y + 1.5748 * cr), to8(Y - 0.1873 * cb - 0.4681 * cr), to8(Y + 1.8556 * cb)};
+    return {to8(Y + 1.402 * cr), to8(Y - 0.344136 * cb - 0.714136 * cr), to8(Y + 1.772 * cb)};
 }
 
 int main(int argc, char** argv) {
@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     CHECK(pic, "no picture");
     if (pic) {
         CHECK(pic->width == 640 && pic->height == 360 && pic->nv12.size() == 345600, "%dx%d, %zu bytes", pic->width, pic->height, pic->nv12.size());
-        CHECK(pic->path == "C:/Відео/a.mp4" && pic->bt709 && !pic->fullRange, "path or colours");
+        CHECK(pic->path == "C:/Відео/a.mp4", "path");
         Target t(*d, 1920, 1080);
         r->draw(t.view.Get(), 1920, 1080, f.get(), nullptr, {0, 0, 0});
         const int points[][2] = {{40, 400}, {180, 400}, {380, 400}, {600, 400}, {940, 300}, {1280, 400}, {1480, 400}, {1680, 400}, {1860, 400}, {1700, 950}};
@@ -60,10 +60,10 @@ int main(int argc, char** argv) {
             CHECK(near3(little, large, 3), "at %d,%d: small %d %d %d, large %d %d %d", q[0], q[1], little[0], little[1], little[2], large[0], large[1], large[2]);
         }
         const std::string bytes = pictureBytes(*pic);
-        uint32_t head[6] = {};
+        uint32_t head[5] = {};
         if (bytes.size() >= sizeof head) std::memcpy(head, bytes.data(), sizeof head);
-        CHECK(head[0] == 0x43505346 && head[1] == 640 && head[2] == 360 && head[3] == 1 && head[4] == pic->path.size() && head[5] == 345600, "head %x %u %u %u %u %u", head[0], head[1], head[2], head[3], head[4], head[5]);
-        CHECK(bytes.size() == sizeof head + head[4] + head[5] && bytes.substr(sizeof head, head[4]) == pic->path, "length %zu", bytes.size());
+        CHECK(head[0] == 0x43505346 && head[1] == 640 && head[2] == 360 && head[3] == pic->path.size() && head[4] == 345600, "head %x %u %u %u %u", head[0], head[1], head[2], head[3], head[4]);
+        CHECK(bytes.size() == sizeof head + head[3] + head[4] && bytes.substr(sizeof head, head[3]) == pic->path, "length %zu", bytes.size());
     }
 
     // 50 frames a second, but not 50 pictures
@@ -108,7 +108,9 @@ int main(int argc, char** argv) {
         CHECK(g, "%s", error.c_str());
         if (g) p->take(*g, "s", 21);
         pic = arrives(*p);
-        CHECK(g && pic && pic->width == (g->width & ~1) && pic->bt709 == (g->matrix == Matrix::BT709), "a small video: %d of %d", pic ? pic->width : 0, g ? g->width : 0);
+        CHECK(g && pic && pic->width == (g->width & ~1), "a small video: %d of %d", pic ? pic->width : 0, g ? g->width : 0);
+        // a video with the other colour rule
+        if (pic) CHECK(near3(rgbAt(*pic, pic->width / 2, pic->height / 2), {0, 191, 0}, 4), "green: %d %d %d", rgbAt(*pic, pic->width / 2, pic->height / 2)[0], rgbAt(*pic, pic->width / 2, pic->height / 2)[1], rgbAt(*pic, pic->width / 2, pic->height / 2)[2]);
     }
     auto big = Decoder::open(*d, wide(folder + "/h264_2160p50.mp4"), error);
     auto h = big ? big->waitFor(5, 5000) : nullptr;

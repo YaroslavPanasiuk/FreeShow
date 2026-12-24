@@ -35,23 +35,26 @@ float4 textMain(Corner c) : SV_Target {
     return text.Sample(smooth, c.uv);
 }
 
-// Small copies for previews: both planes keep their values. 16 smooth samples cover the area of one new pixel.
-float4 area(Corner c, float2 shift) {
+// Small copies for previews. 16 smooth samples cover the area of one new pixel; the result is coded as in JPEG files.
+float3 areaRgb(Corner c, float2 shift) {
     const float2 size = used * float2(ddx(c.uv.x), ddy(c.uv.y));
-    return float4(c.uv * used + shift * size, size);
+    const float2 at = c.uv * used + shift * size;
+    float3 sum = 0;
+    for (uint i = 0; i < 16; i++) {
+        const float2 p = at + size * (float2(i % 4, i / 4) - 1.5) / 4;
+        sum.x += luma.Sample(smooth, clamp(p, lumaTexel * 0.5, used - lumaTexel * 0.5));
+        sum.yz += chroma.Sample(smooth, clamp(p + float2(lumaTexel.x * 0.5, 0), lumaTexel, used - lumaTexel));
+    }
+    const float4 v = float4(sum / 16, 1);
+    return saturate(float3(dot(red, v), dot(green, v), dot(blue, v)));
 }
+static const float3 BRIGHTNESS = float3(0.299, 0.587, 0.114);
 
 float smallLumaMain(Corner c) : SV_Target {
-    const float4 a = area(c, 0);
-    float sum = 0;
-    for (uint i = 0; i < 16; i++) sum += luma.Sample(smooth, clamp(a.xy + a.zw * (float2(i % 4, i / 4) - 1.5) / 4, lumaTexel * 0.5, used - lumaTexel * 0.5));
-    return sum / 16;
+    return dot(areaRgb(c, 0), BRIGHTNESS);
 }
 
-// colour samples sit on the left pixel of each pair, in the source and in the copy
 float2 smallChromaMain(Corner c) : SV_Target {
-    const float4 a = area(c, float2(-0.25, 0));
-    float2 sum = 0;
-    for (uint i = 0; i < 16; i++) sum += chroma.Sample(smooth, clamp(a.xy + float2(lumaTexel.x * 0.5, 0) + a.zw * (float2(i % 4, i / 4) - 1.5) / 4, lumaTexel, used - lumaTexel));
-    return sum / 16;
+    const float3 rgb = areaRgb(c, 0);
+    return (rgb.br - dot(rgb, BRIGHTNESS)) / float2(1.772, 1.402) + 128 / 255.0;
 }
