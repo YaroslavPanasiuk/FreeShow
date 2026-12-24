@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11RenderTargetView> view;
     engine->d3d->CreateTexture2D(&desc, nullptr, &target);
     engine->d3d->CreateRenderTargetView(target.Get(), nullptr, &view);
-    renderer->draw(view.Get(), 64, 64, nullptr, text.view(), {0, 0, 200});
+    renderer->draw(view.Get(), 64, 64, {}, text.view(), {0, 0, 200});
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;

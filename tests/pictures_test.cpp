@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
         CHECK(pic->width == 640 && pic->height == 360 && pic->nv12.size() == 345600, "%dx%d, %zu bytes", pic->width, pic->height, pic->nv12.size());
         CHECK(pic->path == "C:/Відео/a.mp4", "path");
         Target t(*d, 1920, 1080);
-        r->draw(t.view.Get(), 1920, 1080, f.get(), nullptr, {0, 0, 0});
+        r->draw(t.view.Get(), 1920, 1080, {{f.get(), 1}}, nullptr, {0, 0, 0});
         const int points[][2] = {{40, 400}, {180, 400}, {380, 400}, {600, 400}, {940, 300}, {1280, 400}, {1480, 400}, {1680, 400}, {1860, 400}, {1700, 950}};
         for (auto& q : points) {
             // the same square in both: single pixels carry noise that the small picture averages out

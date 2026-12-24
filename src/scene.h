@@ -4,16 +4,36 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
+#include <vector>
 
 // The messages of version 1: one JSON object per line. No graphics code.
 struct Hello {
     int version = 0;
 };
+struct LayerMsg {
+    int id = 0;       // the same file can be shown twice for a moment
+    std::string path; // UTF-8
+    double alpha = 1;
+    double time = 0; // seconds in the clip, at the moment of sending
+    bool paused = false, loop = true;
+    bool sound = false; // audible, so the picture has to stay in step
+};
 struct SceneMsg {
-    std::optional<std::string> video; // path in UTF-8; empty for no video
-    double startAt = 0;
+    std::vector<LayerMsg> layers; // bottom to top
     std::array<uint8_t, 3> fill{0, 0, 0};
+    double at = 0; // ms on the page's clock, for the opacities
+};
+struct AlphaMsg {
+    double at = 0; // ms on the page's clock
+    std::vector<std::pair<int, double>> values; // layer, opacity
+};
+struct ClockMsg {
+    int id = 0;
+    double time = 0;
+    bool paused = false, loop = true, sound = false;
+    bool jump = false; // go to this time; otherwise it only tells where FreeShow is
 };
 struct TextMsg {
     int64_t seq = 0;
@@ -26,12 +46,12 @@ struct PicturesMsg {
     int every = 30; // ms, at least
 };
 struct Quit {};
-using Message = std::variant<Hello, SceneMsg, TextMsg, PicturesMsg, Quit>;
+using Message = std::variant<Hello, SceneMsg, AlphaMsg, ClockMsg, TextMsg, PicturesMsg, Quit>;
 
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 
 std::string helloText(const std::string& gpu, uint64_t luid);
 std::string shownText();
-std::string playingText(const std::string& path);
+std::string playingText(int id);
 std::string textDoneText(int64_t seq, const std::string& error);
 std::string errorText(const std::string& what, const std::string& message);

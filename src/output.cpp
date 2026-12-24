@@ -149,7 +149,7 @@ void Output::nextRefresh(int64_t& refresh, double& seconds) {
         r -= baseRefresh; // go on counting after the screen came back
     } else {
         const int64_t t = now();
-        if (!baseTime) baseTime = t;
+        if (!baseTime) baseTime = t - (int64_t)(lastRefresh * period);
         r = std::max(lastRefresh + 1, (int64_t)std::llround((t - baseTime) / period));
         when = baseTime + (int64_t)(r * period);
     }
@@ -197,8 +197,12 @@ void Output::run(const Draw& drawFrame) {
         }
         if (!window) {
             Sleep(5);
-            // nobody sees it, but the owner still has to notice when to stop
-            go = go && drawFrame(lastRefresh, lastRefresh / counters.refreshHz, nullptr, 0, 0);
+            // nobody sees it, but the time goes on and the owner has to notice when to stop
+            const int64_t t = now();
+            if (!started) started = true, zero = t;
+            const double seconds = (t - zero) / perSecond();
+            lastRefresh = std::max(lastRefresh, (int64_t)std::llround(seconds * counters.refreshHz));
+            go = go && drawFrame(lastRefresh, seconds, nullptr, 0, 0);
             std::string ignored;
             if (first && revealed) first = false, show(ignored);
             continue;

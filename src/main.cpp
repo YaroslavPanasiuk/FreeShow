@@ -1,11 +1,12 @@
 #include "link.h"
+#include "layers.h"
 #include "output.h"
 #include "pictures.h"
-#include "player.h"
 #include "renderer.h"
 #include "scene.h"
 #include "textlayer.h"
 #include <cstdio>
+#include <algorithm>
 #include <map>
 
 // fsengine --display \\.\DISPLAY1 | --at x,y [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600] [--alone-seconds 0]
@@ -54,15 +55,20 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("fsengine: %s, %dx%d at %.3f Hz\n", device->name.c_str(), output->stats().width, output->stats().height, output->refreshHz());
     std::fflush(stdout);
 
-    Player player(*device);
+    Layers layers(*device);
     TextLayer text(*device);
     std::array<uint8_t, 3> fill{0, 0, 0};
-    if (options.count("file")) player.show(options["file"]);
+    std::vector<VideoLayer> videos;
+    if (options.count("file")) {
+        SceneMsg one;
+        one.layers.push_back({1, options["file"]});
+        layers.scene(one, 0);
+    }
     const int always = std::atoi(options["pictures"].c_str());
     int asked = 0;
     double every = Pictures::EVERY;
     // The window opens when the picture is complete, because it covers one that is. Then the other side is told.
-    bool complete = false, told = false, video = false;
+    bool complete = false, told = false;
     ULONGLONG lastText = 0, videoSince = 0;
     int64_t copies = 0;
     const auto tell = [&](const std::string& what, const std::string& message) {
@@ -91,10 +97,10 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (auto* scene = std::get_if<SceneMsg>(&*message)) {
                 fill = scene->fill;
-                if (scene->startAt != 0) tell("start", "a start time is not supported yet; playing from the start");
-                player.show(scene->video);
-                video = scene->video.has_value();
+                layers.scene(*scene, seconds);
             }
+            if (auto* alpha = std::get_if<AlphaMsg>(&*message)) layers.alpha(*alpha, seconds);
+            if (auto* clock = std::get_if<ClockMsg>(&*message)) layers.clock(*clock, seconds);
             if (auto* wish = std::get_if<PicturesMsg>(&*message)) asked = wish->width, every = wish->every / 1000.0;
             if (auto* picture = std::get_if<TextMsg>(&*message)) {
                 lastText = t;
@@ -107,17 +113,21 @@ int wmain(int argc, wchar_t** argv) {
         if (link)
             for (int64_t seq : text.finished()) link->send(textDoneText(seq, ""));
 
-        auto frame = player.frameFor(refresh, seconds, output->refreshHz());
-        if (target) renderer->draw(target, width, height, frame.get(), text.view(), fill);
+        auto& frames = layers.frames(refresh, seconds, output->refreshHz());
+        videos.clear();
+        for (auto& l : frames) videos.push_back({l.frame.get(), l.alpha});
+        if (target) renderer->draw(target, width, height, videos, text.view(), fill);
+        const auto newest = std::find_if(frames.begin(), frames.end(), [&](auto& l) { return l.id == layers.newest(); });
+        const VideoFrame* frame = newest == frames.end() ? nullptr : newest->frame.get();
         pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0, always ? Pictures::EVERY : every);
-        if (frame) pictures->take(*frame, player.path(), seconds);
+        if (frame) pictures->take(*frame, *newest->path, seconds);
         if (auto copy = pictures->ready()) {
             copies++;
             if (pictureLink) pictureLink->sendBytes(pictureBytes(*copy));
         }
         if (link && !complete) {
             // a page without a video says nothing about one, so give it time
-            if (!videoSince && (frame || (!video && lastText && t - begun > 2500))) videoSince = t;
+            if (!videoSince && (frame || (layers.empty() && lastText && t - begun > 2500))) videoSince = t;
             if (videoSince) complete = (lastText && t - lastText > 300) || t - videoSince > 3000;
             if (complete) output->reveal();
         }
@@ -125,15 +135,16 @@ int wmain(int argc, wchar_t** argv) {
             told = true;
             link->send(shownText());
         }
-        if (player.takeError(error)) tell("video", error);
-        if (std::string path; link && player.takePlaying(path)) link->send(playingText(path));
+        if (int id; layers.takeError(error, id)) tell("video", error);
+        for (int id : layers.takeStarted())
+            if (link) link->send(playingText(id));
 
         if (log && t - logged >= 1000) {
             logged = t;
             const OutputStats& o = output->stats();
-            const DecoderStats d = player.decoder().value_or(DecoderStats{});
-            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
-                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, o.waitMs, o.lockMs, o.drawMs, o.presentMs);
+            const DecoderStats d = layers.decoder();
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, layers.counters.shown, layers.counters.repeated,
+                         layers.counters.skipped, layers.counters.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, o.waitMs, o.lockMs, o.drawMs, o.presentMs);
             output->resetLongest();
             std::fflush(log);
         }

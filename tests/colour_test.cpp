@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     if (!r) return std::printf("%s\n", error.c_str()), 1;
     Target t(*d, 1920, 1080);
 
-    r->draw(t.view.Get(), 1920, 1080, nullptr, nullptr, {10, 20, 30});
+    r->draw(t.view.Get(), 1920, 1080, {}, nullptr, {10, 20, 30});
     CHECK(near3(t.at(*d, 960, 540), {10, 20, 30}, 0), "fill colour changed");
 
     const std::string clip = std::string(argv[2]) + "/h264_1080p50_A.mp4";
@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     auto f = dec ? dec->waitFor(100, 5000) : nullptr;
     CHECK(f && f->index == 100, "frame 100 not decoded");
     if (f && got == expected.size()) {
-        r->draw(t.view.Get(), 1920, 1080, f.get(), nullptr, {0, 0, 0});
+        r->draw(t.view.Get(), 1920, 1080, {{f.get(), 1}}, nullptr, {0, 0, 0});
         const int points[][2] = {{40, 400}, {180, 400}, {380, 400}, {600, 400}, {940, 300}, {1280, 400}, {1480, 400}, {1680, 400}, {1860, 400}, {815, 670}, {1050, 670}, {1270, 670}, {815, 740}, {1050, 740}, {1700, 950}, {72, 48}, {250, 24}};
         for (auto& q : points) {
             const uint8_t* e = &expected[(q[1] * 1920 + q[0]) * 3];
@@ -36,9 +36,28 @@ int main(int argc, char** argv) {
             CHECK(near3(a, {e[0], e[1], e[2]}, 4), "at %d,%d: engine %d %d %d, ffmpeg %d %d %d", q[0], q[1], a[0], a[1], a[2], e[0], e[1], e[2]);
         }
         // a 16:9 video in a 4:3 screen: bars in the fill colour
-        r->draw(t.view.Get(), 1440, 1080, f.get(), nullptr, {10, 20, 30});
+        r->draw(t.view.Get(), 1440, 1080, {{f.get(), 1}}, nullptr, {10, 20, 30});
         CHECK(near3(t.at(*d, 720, 60), {10, 20, 30}, 0) && near3(t.at(*d, 720, 1020), {10, 20, 30}, 0), "no bars");
         CHECK(!near3(t.at(*d, 720, 300), {10, 20, 30}, 10), "no video between the bars");
+    }
+    // two half-transparent videos over the fill colour, as a browser mixes them
+    auto other = Decoder::open(*d, wide(std::string(argv[2]) + "/h264_1080p50_B.mp4"), error);
+    auto o = other ? other->waitFor(40, 5000) : nullptr;
+    CHECK(o, "%s", error.c_str());
+    if (f && o) {
+        const int points[][2] = {{180, 400}, {600, 400}, {940, 300}, {1280, 400}, {1700, 950}};
+        std::vector<std::array<int, 3>> lower, upper;
+        r->draw(t.view.Get(), 1920, 1080, {{f.get(), 1}}, nullptr, {0, 0, 0});
+        for (auto& q : points) lower.push_back(t.at(*d, q[0], q[1]));
+        r->draw(t.view.Get(), 1920, 1080, {{o.get(), 1}}, nullptr, {0, 0, 0});
+        for (auto& q : points) upper.push_back(t.at(*d, q[0], q[1]));
+        r->draw(t.view.Get(), 1920, 1080, {{f.get(), 0.3}, {o.get(), 0.6}}, nullptr, {200, 100, 50});
+        for (size_t i = 0; i < std::size(points); i++) {
+            std::array<int, 3> mixed;
+            for (int k = 0; k < 3; k++) mixed[k] = (int)std::lround(((std::array<int, 3>{200, 100, 50})[k] * 0.7 + lower[i][k] * 0.3) * 0.4 + upper[i][k] * 0.6);
+            auto a = t.at(*d, points[i][0], points[i][1]);
+            CHECK(near3(a, mixed, 1), "mixed at %d,%d: %d %d %d instead of %d %d %d", points[i][0], points[i][1], a[0], a[1], a[2], mixed[0], mixed[1], mixed[2]);
+        }
     }
     // The same green under different labels; the expected values are what Chromium shows for these files.
     // A matrix label counts only together with primaries and transfer, otherwise the height decides.
@@ -48,7 +67,7 @@ int main(int argc, char** argv) {
         auto g = c ? c->waitFor(5, 5000) : nullptr;
         CHECK(g, "%s: %s", l.name, error.c_str());
         if (!g) continue;
-        r->draw(t.view.Get(), 1920, 1080, g.get(), nullptr, {0, 0, 0});
+        r->draw(t.view.Get(), 1920, 1080, {{g.get(), 1}}, nullptr, {0, 0, 0});
         auto a = t.at(*d, 960, 540);
         CHECK(near3(a, l.rgb, 4), "%s: engine %d %d %d, Chromium %d %d %d", l.name, a[0], a[1], a[2], l.rgb[0], l.rgb[1], l.rgb[2]);
     }

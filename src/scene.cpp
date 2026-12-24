@@ -6,6 +6,8 @@ using nlohmann::json;
 
 static std::string write(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
+static bool isOpacity(double a) { return a >= 0 && a <= 1; }
+
 std::optional<Message> parseMessage(std::string_view line, std::string& error) {
     const json j = json::parse(line, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return error = "not a JSON object", std::nullopt;
@@ -15,10 +17,20 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
         if (type == "quit") return Quit{};
         if (type == "scene") {
             SceneMsg s;
-            const json& video = j.at("video");
-            if (!video.is_null()) {
-                s.video = video.at("path").get<std::string>();
-                s.startAt = video.value("startAt", 0.0);
+            s.at = j.value("at", 0.0);
+            for (const json& l : j.at("layers")) {
+                LayerMsg m;
+                m.id = l.at("id").get<int>();
+                m.path = l.at("path").get<std::string>();
+                m.alpha = l.value("alpha", 1.0);
+                m.time = l.value("time", 0.0);
+                m.paused = l.value("paused", false);
+                m.loop = l.value("loop", true);
+                m.sound = l.value("sound", false);
+                if (!isOpacity(m.alpha)) return error = "opacity is outside 0 to 1", std::nullopt;
+                for (auto& other : s.layers)
+                    if (other.id == m.id) return error = "two layers with one number", std::nullopt;
+                s.layers.push_back(std::move(m));
             }
             const auto fill = j.at("fill").get<std::array<int, 3>>();
             for (int i = 0; i < 3; i++) {
@@ -27,6 +39,16 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
             }
             return s;
         }
+        if (type == "alpha") {
+            AlphaMsg a;
+            a.at = j.at("at").get<double>();
+            for (const json& v : j.at("values")) {
+                a.values.emplace_back(v.at(0).get<int>(), v.at(1).get<double>());
+                if (!isOpacity(a.values.back().second)) return error = "opacity is outside 0 to 1", std::nullopt;
+            }
+            return a;
+        }
+        if (type == "clock") return ClockMsg{j.at("id").get<int>(), j.at("time").get<double>(), j.value("paused", false), j.value("loop", true), j.value("sound", false), j.value("jump", false)};
         if (type == "text") {
             TextMsg t;
             t.seq = j.at("seq").get<int64_t>();
@@ -56,7 +78,7 @@ std::string helloText(const std::string& gpu, uint64_t luid) {
 
 std::string shownText() { return write({{"type", "shown"}}); }
 
-std::string playingText(const std::string& path) { return write({{"type", "playing"}, {"path", path}}); }
+std::string playingText(int id) { return write({{"type", "playing"}, {"id", id}}); }
 
 std::string textDoneText(int64_t seq, const std::string& error) {
     json j = {{"type", "textDone"}, {"seq", seq}};

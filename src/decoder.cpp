@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -111,7 +112,16 @@ struct Decoder::Impl {
     ClipInfo clip;
     DecoderStats counters;
     std::atomic<bool> stop{false};
+    std::optional<Start> wanted; // a jump the thread has not seen yet
+    bool loop = true;
     std::thread thread;
+
+    // only for the thread
+    Start aim;
+    bool aiming = false; // frames before the aim are decoded but not handed over
+    AVFrame* spare = av_frame_alloc(); // the last one of them, in case the clip ends first
+    int64_t nextIndex = 0, longest = 0;
+    int loops = 0;
 
     explicit Impl(Device& d) : device(d) {}
     ~Impl() {
@@ -119,6 +129,7 @@ struct Decoder::Impl {
         changed.notify_all();
         if (thread.joinable()) thread.join();
         av_frame_free(&frame);
+        av_frame_free(&spare);
         av_packet_free(&packet);
         avcodec_free_context(&codec);
         avformat_close_input(&format);
@@ -127,6 +138,12 @@ struct Decoder::Impl {
 
     bool start(const std::wstring& path, std::string& error);
     void run();
+    bool toStart();
+    bool endOfClip();
+    bool jumping() {
+        std::lock_guard g(m);
+        return wanted.has_value();
+    }
     bool receive(bool& gotFrame);
     bool openSharing(std::string& error);
     std::shared_ptr<SharedFrame> takeTexture();
@@ -209,8 +226,8 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
 // a texture nobody shows or waits for any more, or a new one
 std::shared_ptr<SharedFrame> Decoder::Impl::takeTexture() {
     std::unique_lock g(m);
-    changed.wait(g, [&] { return stop || queue.size() < QUEUE; });
-    if (stop) return nullptr;
+    changed.wait(g, [&] { return stop || wanted || queue.size() < QUEUE; });
+    if (stop || wanted) return nullptr;
     for (auto& f : pool)
         if (f.use_count() == 1) return f;
     return pool.emplace_back(std::make_shared<SharedFrame>());
@@ -238,7 +255,7 @@ bool Decoder::Impl::publish() {
     auto* source = (ID3D11Texture2D*)frame->data[0];
     const UINT slice = (UINT)(intptr_t)frame->data[1];
     auto out = takeTexture();
-    if (!out) return false;
+    if (!out) return !stop; // a jump: nobody wants this frame any more
 
     D3D11_TEXTURE2D_DESC from, have{};
     source->GetDesc(&from);
@@ -263,8 +280,12 @@ bool Decoder::Impl::publish() {
     const bool sd = frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M;
     out->matrix = (labelled ? sd : frame->height < 720) ? Matrix::BT601 : Matrix::BT709;
     std::lock_guard g(m);
+    if (wanted) return true;
     // frames leave the decoder in display order, so counting them is exact also for clips with uneven times
-    out->index = counters.decoded++;
+    out->index = nextIndex++;
+    const int64_t pts = frame->pts == AV_NOPTS_VALUE ? 0 : frame->pts - firstPts;
+    out->time = (loops && longest ? pts % longest : pts) * timeBase;
+    counters.decoded++;
     queue.push_back(out);
     changed.notify_all();
     return true;
@@ -277,27 +298,90 @@ bool Decoder::Impl::receive(bool& gotFrame) {
     if (r < 0) return fail("decoding failed: " + avText(r)), false;
     gotFrame = true;
     if (frame->format != AV_PIX_FMT_D3D11) return fail("the graphics card did not decode this video"), false;
+    if (aiming && frame->pts != AV_NOPTS_VALUE) {
+        const double due = aim.at + (aim.moving ? std::chrono::duration<double>(Clock::now() - aim.since).count() : 0);
+        if ((frame->pts - firstPts) * timeBase < due - 0.5 / clip.fps) {
+            av_frame_unref(spare);
+            av_frame_move_ref(spare, frame);
+            return true;
+        }
+    }
+    aiming = false;
     bool ok = publish();
     av_frame_unref(frame);
     return ok;
 }
 
+bool Decoder::Impl::toStart() {
+    const int r = av_seek_frame(format, stream, firstPts, AVSEEK_FLAG_BACKWARD);
+    if (r < 0) return fail("cannot go back to the start of the video: " + avText(r)), false;
+    return true;
+}
+
+// the last frames come out of the decoder, then it waits
+bool Decoder::Impl::endOfClip() {
+    avcodec_send_packet(codec, nullptr);
+    for (bool got = true; got && !stop;)
+        if (!receive(got)) return false;
+    avcodec_flush_buffers(codec);
+    if (aiming && spare->buf[0]) { // aimed behind the end
+        aiming = false;
+        av_frame_unref(frame);
+        av_frame_move_ref(frame, spare);
+        const bool ok = publish();
+        av_frame_unref(frame);
+        if (!ok) return false;
+    }
+    std::unique_lock g(m);
+    counters.ended = !wanted;
+    changed.wait(g, [&] { return stop || wanted || loop; });
+    counters.ended = false;
+    return !stop;
+}
+
 void Decoder::Impl::run() {
-    int64_t inThisLoop = 0, shift = 0, longest = 0;
-    int loops = 0;
+    int64_t inThisLoop = 0, shift = 0;
+    double back = -1; // seconds before the aim where the search for a key frame began; -1 when there is nothing to check
     while (!stop) {
+        bool jump = false, looping;
+        {
+            std::lock_guard g(m);
+            looping = loop;
+            if (wanted) {
+                jump = true;
+                aim = *wanted;
+                wanted.reset();
+                nextIndex = 0;
+            }
+        }
+        if (jump) {
+            if (looping && loops && longest) aim.at = std::fmod(aim.at, longest * timeBase);
+            avcodec_flush_buffers(codec);
+            av_frame_unref(spare);
+            aiming = true;
+            shift = 0;
+            inThisLoop = 1; // the end may be near
+            back = 0;
+            if (av_seek_frame(format, stream, firstPts + std::llround(aim.at / timeBase), AVSEEK_FLAG_BACKWARD) < 0) {
+                back = -1;
+                if (!toStart()) return;
+            }
+        }
         int r = av_read_frame(format, packet);
         if (r == AVERROR_EOF) {
             if (!inThisLoop) return fail("the video holds no frames");
-            // go on from the start without resetting the decoder: the first picture is independent of the last ones
-            shift += longest;
             if (!loops++) {
                 std::lock_guard g(m);
-                clip.frames = inThisLoop;
+                clip.frames = std::llround(longest * timeBase * clip.fps);
             }
+            if (!looping) {
+                if (!endOfClip()) return;
+                if (jumping()) continue;
+            }
+            // go on from the start without resetting the decoder: the first picture is independent of the last ones
+            shift += longest;
             inThisLoop = 0;
-            r = av_seek_frame(format, stream, firstPts, AVSEEK_FLAG_BACKWARD);
-            if (r < 0) return fail("cannot go back to the start of the video: " + avText(r));
+            if (!toStart()) return;
             continue;
         }
         if (r < 0) return fail("cannot read the video: " + avText(r));
@@ -305,6 +389,17 @@ void Decoder::Impl::run() {
             av_packet_unref(packet);
             continue;
         }
+        // files are searched by decoding time, so the key frame found can be shown after the aim
+        if (back >= 0 && packet->pts != AV_NOPTS_VALUE && (packet->pts - firstPts) * timeBase > aim.at + 0.5 / clip.fps) {
+            av_packet_unref(packet);
+            back = back ? back * 2 : 0.5;
+            if (aim.at <= back || av_seek_frame(format, stream, firstPts + std::llround((aim.at - back) / timeBase), AVSEEK_FLAG_BACKWARD) < 0) {
+                back = -1;
+                if (!toStart()) return;
+            }
+            continue;
+        }
+        back = -1;
         inThisLoop++;
         if (packet->pts != AV_NOPTS_VALUE) {
             const int64_t length = packet->duration > 0 ? packet->duration : std::llround(1 / clip.fps / timeBase);
@@ -328,9 +423,11 @@ void Decoder::Impl::run() {
 Decoder::Decoder(std::unique_ptr<Impl> p) : impl(std::move(p)) {}
 Decoder::~Decoder() = default;
 
-std::unique_ptr<Decoder> Decoder::open(Device& device, const std::wstring& path, std::string& error) {
+std::unique_ptr<Decoder> Decoder::open(Device& device, const std::wstring& path, std::string& error, Start start, bool loop) {
     av_log_set_level(AV_LOG_FATAL);
     auto p = std::make_unique<Impl>(device);
+    p->loop = loop;
+    if (start.at > 0) p->wanted = start;
     if (!p->start(path, error)) return nullptr;
     return std::unique_ptr<Decoder>(new Decoder(std::move(p)));
 }
@@ -361,6 +458,22 @@ std::shared_ptr<VideoFrame> Decoder::waitFor(int64_t index, int timeoutMs) {
         if (std::chrono::steady_clock::now() > until || (impl->queue.empty() && !impl->counters.error.empty())) return nullptr;
         impl->changed.wait_for(g, std::chrono::milliseconds(1)); // the card finishes a frame without telling us
     }
+}
+
+void Decoder::seek(double at, bool moving, Clock::time_point since) {
+    std::lock_guard g(impl->m);
+    impl->wanted = Start{std::max(0.0, at), moving, since};
+    impl->counters.ended = false;
+    impl->queue.clear();
+    if (impl->current) impl->recent.push_back(std::move(impl->current)); // still being drawn
+    impl->current = nullptr;
+    impl->changed.notify_all();
+}
+
+void Decoder::setLoop(bool on) {
+    std::lock_guard g(impl->m);
+    impl->loop = on;
+    impl->changed.notify_all();
 }
 
 ClipInfo Decoder::info() const {

@@ -1,39 +1,70 @@
 // decoder_test <gpu> <folder with the test clips>
 #include "../src/decoder.h"
-#include "check.h"
+#include "barcode.h"
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
 
-// The clips carry their frame number as a barcode: 40 blocks across, block 1 white, blocks 2 to 13 the bits.
-static int readBarcode(Device& d, const VideoFrame& f, ComPtr<ID3D11Texture2D>& staging) {
-    D3D11_TEXTURE2D_DESC desc;
-    f.nv12->GetDesc(&desc);
-    if (!staging) {
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.MiscFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        CHECK(SUCCEEDED(d.d3d->CreateTexture2D(&desc, nullptr, &staging)), "no staging texture");
-        if (!staging) return -3;
+// a jump shows exactly the frame that belongs to the time
+static void jumps(Device& d, const fs::path& clip) {
+    std::string error;
+    auto dec = Decoder::open(d, clip.wstring(), error);
+    CHECK(dec && dec->waitFor(30, 3000), "%s", error.c_str());
+    if (!dec) return;
+    ComPtr<ID3D11Texture2D> staging;
+    const auto lands = [&](int expected, const char* what) {
+        auto f = dec->waitFor(0, 4000);
+        const int code = f ? readBarcode(d, *f, staging) : -9;
+        CHECK(f && f->index == 0 && code == expected && std::abs(f->time - expected / 50.0) < 0.001, "%s: frame %d at %.3f s instead of %d", what, code, f ? f->time : -1, expected);
+        auto g = dec->waitFor(2, 1000);
+        CHECK(g && readBarcode(d, *g, staging) == (expected + 2) % 1000, "%s: does not go on", what);
+    };
+    for (int frame : {0, 49, 365, 995}) {
+        const auto t = std::chrono::steady_clock::now();
+        dec->seek(frame / 50.0, false);
+        CHECK(!dec->frameAt(0), "an old frame after the jump");
+        lands(frame, "jump");
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        CHECK(ms < 1000, "a jump took %.0f ms", ms);
     }
-    const int block = f.width / 40;
-    ContextLock g(d);
-    D3D11_BOX box{0, (UINT)block & ~1u, 0, (UINT)block * 14, ((UINT)block & ~1u) + 2, 1};
-    d.ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, f.nv12.Get(), 0, &box);
-    D3D11_MAPPED_SUBRESOURCE map;
-    if (FAILED(d.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return -2;
-    auto* row = (const uint8_t*)map.pData;
-    int value = 0;
-    if (row[block] < 180) value = -1;
-    for (int k = 0; value >= 0 && k < 12; k++)
-        if (row[block * (k + 2)] > 128) value |= 1 << k;
-    d.ctx->Unmap(staging.Get(), 0);
-    return value;
+    for (int i = 0; i < 20; i++) {
+        dec->seek(i * 0.7, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    lands(665, "the last of 20 jumps");
+    // the video goes on while the jump is under way
+    const auto asked = std::chrono::steady_clock::now();
+    dec->seek(5.98, true);
+    auto f = dec->waitFor(0, 4000);
+    const double passed = std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count();
+    const double ahead = f ? 5.98 + passed - f->time : 9;
+    CHECK(ahead > -0.03 && ahead < 0.1, "a jump while playing is %.3f s behind after %.3f s", ahead, passed);
+
+    // without loop: the last frame, then nothing until the loop is wanted again
+    dec->setLoop(false);
+    dec->seek(19.9, false);
+    f = dec->waitFor(4, 4000);
+    CHECK(f && readBarcode(d, *f, staging) == 999, "the last frame");
+    CHECK(!dec->waitFor(5, 200) && dec->stats().ended, "goes on after the end");
+    dec->seek(60, false);
+    f = dec->waitFor(0, 4000);
+    CHECK(f && readBarcode(d, *f, staging) == 999, "a jump behind the end shows the last frame");
+    dec->setLoop(true);
+    f = dec->waitFor(1, 2000);
+    CHECK(f && readBarcode(d, *f, staging) == 0 && f->time < 0.001, "the start again");
+    dec->setLoop(false);
+    dec->seek(1, false);
+    lands(50, "after the end");
+
+    Decoder::Start later;
+    later.at = 12.4;
+    dec = Decoder::open(d, clip.wstring(), error, later);
+    if (dec) lands(620, "opened in the middle");
 }
 
 static void loop(Device& d, const fs::path& clip, int count) {
@@ -104,6 +135,9 @@ int main(int argc, char** argv) {
 
     loop(*d, clips / "h264_1080p50_A.mp4", 2500);
     loop(*d, clips / "hevc_2160p50.mp4", 1200);
+
+    jumps(*d, clips / "h264_1080p50_A.mp4");
+    jumps(*d, clips / "hevc_2160p50.mp4");
 
     const fs::path temp = fs::temp_directory_path() / ("fsengine-test-" + std::to_string(GetCurrentProcessId()));
     fs::create_directories(temp);

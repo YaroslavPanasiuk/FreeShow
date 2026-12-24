@@ -1,41 +1,65 @@
 #pragma once
 #include "decoder.h"
+#include "scene.h"
 #include "timing.h"
 #include <future>
 #include <optional>
+#include <vector>
 
-// Changes from one video to the next without making the screen wait for files or decoders.
-class Player {
+struct Opened {
+    std::unique_ptr<Decoder> decoder;
+    std::string error;
+};
+
+// Opening and closing files takes long, so what is no longer needed ends in the background.
+class Closing {
   public:
-    explicit Player(Device& d) : device(d) {}
-    ~Player();
-    void show(std::optional<std::string> path); // the same path again changes nothing
-    // the frame for the picture that will be visible at this refresh; null for none
-    std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
-    const std::string& path() const { return playingPath; } // of the video frameFor() last returned
-    bool takeError(std::string& text);
-    bool takePlaying(std::string& path); // once for every show() whose video is on screen
-
-    int64_t shown = 0, repeated = 0, skipped = 0, late = 0; // late: the frame that was due was not decoded yet
-    std::optional<DecoderStats> decoder() const;
+    ~Closing();
+    void add(std::unique_ptr<Decoder> decoder);
+    void add(std::future<Opened> opening);
 
   private:
-    struct Opened {
-        std::unique_ptr<Decoder> decoder;
-        std::string error;
-    };
-    void retire(std::unique_ptr<Decoder> old);
-    void begin();
+    std::vector<std::future<void>> running;
+};
 
-    Device& device;
-    std::optional<std::string> wanted;
-    bool openAgain = false;
+struct PlayerCounters {
+    int64_t shown = 0, repeated = 0, skipped = 0, late = 0; // late: the frame that was due was not decoded yet
+};
+
+// Plays one video and never makes the screen wait for the file or the decoder.
+class Player {
+  public:
+    Player(Device& device, Closing& closing, PlayerCounters& counters, const LayerMsg& layer);
+    ~Player();
+    void clock(const ClockMsg& c);
+    // the frame for the picture that will be visible at this refresh; null until the first one is there
+    std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
+    void freeze(); // keeps the picture and gives the decoder back
+    bool decoding() const { return decoder || opening.valid(); }
+    bool takeStarted(); // once, when the first frame is on screen
+    std::string error;  // for the owner to take
+
+    DecoderStats stats() const { return decoder ? decoder->stats() : DecoderStats{}; }
+
+  private:
+    void seek(double at);
+    void followSound(double seconds);
+
+    Closing& closing;
+    PlayerCounters& counters;
+    const std::string path;
     std::future<Opened> opening;
-    std::unique_ptr<Decoder> playing, coming;
-    std::optional<FrameClock> clock;
-    std::vector<std::future<void>> retiring;
-    int64_t zeroRefresh = 0, lastIndex = -1;
+    std::unique_ptr<Decoder> decoder;
+    std::optional<Decoder::Start> later; // a jump that came before the file was open
+    std::shared_ptr<VideoFrame> held;
+    std::optional<FrameClock> pace;
+    bool paused, loop, sound;
+    bool waiting = true;  // for the first frames after opening or a jump
+    bool restart = true;  // the pace starts anew with the frame "next"
+    bool started = false, told = false, failed = false;
+    int64_t zeroRefresh = 0, base = 0, next = 0, sinceCorrection = 0;
     double zeroSeconds = 0;
-    std::string error, playingPath;
-    bool reported = false, announce = false;
+    // where FreeShow is, for videos with sound
+    double soundTime = 0, soundAt = -1, soughtAt = -1e9;
+    bool soundNew = false, correcting = false;
 };

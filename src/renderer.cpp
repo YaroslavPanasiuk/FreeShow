@@ -42,11 +42,13 @@ std::unique_ptr<Renderer> Renderer::create(Device& device, std::string& error) {
     if (SUCCEEDED(hr)) hr = d.CreateBlendState(&b, &r->over);
     D3D11_BUFFER_DESC c{sizeof(VideoConstants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     if (SUCCEEDED(hr)) hr = d.CreateBuffer(&c, nullptr, &r->constants);
+    c.ByteWidth = 16;
+    if (SUCCEEDED(hr)) hr = d.CreateBuffer(&c, nullptr, &r->opacity);
     if (FAILED(hr)) return error = "the drawing part could not start: " + hresultText(hr), nullptr;
     return r;
 }
 
-void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const VideoFrame* video, ID3D11ShaderResourceView* text, std::array<uint8_t, 3> fill) {
+void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const std::vector<VideoLayer>& videos, ID3D11ShaderResourceView* text, std::array<uint8_t, 3> fill) {
     ContextLock g(device);
     auto& c = *device.ctx.Get();
     const float clear[4] = {fill[0] / 255.f, fill[1] / 255.f, fill[2] / 255.f, 1};
@@ -57,7 +59,8 @@ void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const
     c.VSSetShader(vertex.Get(), nullptr, 0);
     c.PSSetSamplers(0, 1, sampler.GetAddressOf());
 
-    if (video && video->luma) {
+    for (const auto& [video, alpha] : videos) {
+        if (!video || !video->luma || alpha <= 0) continue;
         D3D11_TEXTURE2D_DESC size;
         video->nv12->GetDesc(&size);
         VideoConstants k;
@@ -74,9 +77,12 @@ void Renderer::draw(ID3D11RenderTargetView* target, int width, int height, const
         c.RSSetViewports(1, &view);
         ID3D11ShaderResourceView* planes[] = {video->luma.Get(), video->chroma.Get()};
         c.PSSetShaderResources(0, 2, planes);
-        c.PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        const float see[4] = {(float)std::min(alpha, 1.0)};
+        c.UpdateSubresource(opacity.Get(), 0, nullptr, see, 0, 0);
+        ID3D11Buffer* buffers[] = {constants.Get(), opacity.Get()};
+        c.PSSetConstantBuffers(0, 2, buffers);
         c.PSSetShader(videoPixel.Get(), nullptr, 0);
-        c.OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        c.OMSetBlendState(alpha < 1 ? over.Get() : nullptr, nullptr, 0xffffffff);
         c.Draw(3, 0);
     }
     if (text) {

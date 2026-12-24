@@ -60,7 +60,7 @@ function connect() {
         log("connected")
         link = socket
         socket.write(JSON.stringify({ type: "hello", v: 1 }) + "\n")
-        socket.write(JSON.stringify({ type: "scene", video: option("video", "") ? { path: option("video", ""), startAt: 0 } : null, fill: [0, 0, 0] }) + "\n")
+        socket.write(JSON.stringify({ type: "scene", layers: option("video", "") ? [{ id: 1, path: option("video", "") }] : [], fill: [0, 0, 0] }) + "\n")
         page.webContents.invalidate() // a still page would send no picture
     })
     socket.on("data", (data) => {
