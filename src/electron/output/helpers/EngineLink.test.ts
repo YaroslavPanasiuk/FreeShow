@@ -171,6 +171,18 @@ describe("EngineLink", () => {
         expect(t.types().pop()).toBe("quit")
     })
 
+    it("gives up when the engine cannot play a video, but not for other notices", async () => {
+        const t = setup({ alreadyRunning: true })
+        await wait(10)
+        t.link.setScene("C:/a.mov", [0, 0, 0])
+        t.answer({ type: "error", what: "start", message: "a start time is not supported yet" })
+        expect(t.events.failed).not.toHaveBeenCalled()
+        t.answer({ type: "error", what: "video", message: "video format not supported: prores" })
+        expect(t.events.failed).toHaveBeenCalledTimes(1)
+        expect(t.events.failed.mock.calls[0][0]).toContain("prores")
+        expect(t.types().pop()).toBe("quit")
+    })
+
     it("ends the engine on stop and stays quiet", async () => {
         const t = setup()
         await wait(150)

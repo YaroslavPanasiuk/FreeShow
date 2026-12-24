@@ -96,7 +96,7 @@ export class Engine {
         )
         this.running = { id: outputId, link, video: null }
         this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
-        // this page draws everything but the video; the window behind the engine stops drawing
+        // this page draws everything but the video; the window behind the engine goes on by itself
         OutputLifecycle.createCaptureSurface(outputId)
     }
 

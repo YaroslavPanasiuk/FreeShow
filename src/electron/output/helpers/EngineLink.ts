@@ -160,7 +160,11 @@ export class EngineLink {
             else if (msg.error) this.events.log(`text refused: ${msg.error}`)
         } else if (msg.type === "playing") this.events.playing(msg.path)
         else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
-        else if (msg.type === "error") this.events.log(`${msg.what}: ${msg.message}`)
+        else if (msg.type === "error") {
+            this.events.log(`${msg.what}: ${msg.message}`)
+            // the normal window plays more formats; never leave the screen without the video
+            if (msg.what === "video") this.fail(msg.message)
+        }
     }
 
     private release(seq: number) {
