@@ -1,4 +1,4 @@
-// colour_test <gpu> <folder with the test clips>: compares the engine's colours with those ffmpeg calculates
+// colour_test <gpu> <folder with the test clips> <folder with the labelled clips>: compares the engine's colours with those ffmpeg calculates
 #include "../src/renderer.h"
 #include "check.h"
 #include <cmath>
@@ -35,7 +35,7 @@ static bool near3(std::array<int, 3> a, std::array<int, 3> b, int off) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 3) return 2;
+    if (argc < 4) return 2;
     std::string error;
     auto d = Device::create(argv[1], error);
     if (!d) return std::printf("no device: %s\n", error.c_str()), 1;
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
 
     const std::string clip = std::string(argv[2]) + "/h264_1080p50_A.mp4";
     std::vector<uint8_t> expected(1920 * 1080 * 3);
-    FILE* p = _popen(("ffmpeg -v error -i \"" + clip + "\" -vf \"select=eq(n\\,100),scale=in_color_matrix=bt601:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int,format=rgb24\" -frames:v 1 -f rawvideo -").c_str(), "rb");
+    FILE* p = _popen(("ffmpeg -v error -i \"" + clip + "\" -vf \"select=eq(n\\,100),scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int,format=rgb24\" -frames:v 1 -f rawvideo -").c_str(), "rb");
     size_t got = p ? fread(expected.data(), 1, expected.size(), p) : 0;
     if (p) _pclose(p);
     CHECK(got == expected.size(), "ffmpeg gave %zu bytes", got);
@@ -69,6 +69,18 @@ int main(int argc, char** argv) {
         r->draw(t.view.Get(), 1440, 1080, f.get(), nullptr, {10, 20, 30});
         CHECK(near3(t.at(*d, 720, 60), {10, 20, 30}, 0) && near3(t.at(*d, 720, 1020), {10, 20, 30}, 0), "no bars");
         CHECK(!near3(t.at(*d, 720, 300), {10, 20, 30}, 10), "no video between the bars");
+    }
+    // The same green under different labels; the expected values are what Chromium shows for these files.
+    // A matrix label counts only together with primaries and transfer, otherwise the height decides.
+    const struct { const char* name; std::array<int, 3> rgb; } labelled[] = {{"ntsc_1080", {0, 191, 0}}, {"all709_480", {0, 161, 0}}, {"m709_480", {0, 191, 0}}, {"base720", {0, 161, 0}}};
+    for (auto& l : labelled) {
+        auto c = Decoder::open(*d, wide(std::string(argv[3]) + "/" + l.name + ".mp4"), error);
+        auto g = c ? c->waitFor(5, 5000) : nullptr;
+        CHECK(g, "%s: %s", l.name, error.c_str());
+        if (!g) continue;
+        r->draw(t.view.Get(), 1920, 1080, g.get(), nullptr, {0, 0, 0});
+        auto a = t.at(*d, 960, 540);
+        CHECK(near3(a, l.rgb, 4), "%s: engine %d %d %d, Chromium %d %d %d", l.name, a[0], a[1], a[2], l.rgb[0], l.rgb[1], l.rgb[2]);
     }
     std::printf(failures ? "colour: %d failures\n" : "colour: all passed\n", failures);
     return failures ? 1 : 0;

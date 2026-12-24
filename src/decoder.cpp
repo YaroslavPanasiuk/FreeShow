@@ -216,10 +216,10 @@ bool Decoder::Impl::publish() {
     out->width = frame->width;
     out->height = frame->height;
     out->fullRange = frame->color_range == AVCOL_RANGE_JPEG;
-    out->matrix = frame->colorspace == AVCOL_SPC_BT709                                                    ? Matrix::BT709
-                  : frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M ? Matrix::BT601
-                  : frame->height >= 720                                                                  ? Matrix::BT709
-                                                                                                          : Matrix::BT601;
+    // as Chromium does it, so a clip looks the same in FreeShow's preview: an incomplete label does not count
+    const bool labelled = frame->colorspace != AVCOL_SPC_UNSPECIFIED && frame->color_primaries != AVCOL_PRI_UNSPECIFIED && frame->color_trc != AVCOL_TRC_UNSPECIFIED;
+    const bool sd = frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M;
+    out->matrix = (labelled ? sd : frame->height < 720) ? Matrix::BT601 : Matrix::BT709;
     std::lock_guard g(m);
     // frames leave the decoder in display order, so counting them is exact also for clips with uneven times
     out->index = counters.decoded++;
