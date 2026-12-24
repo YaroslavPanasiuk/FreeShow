@@ -44,7 +44,9 @@ int main() {
     bad(R"({"type":"frames","streams":[{"id":"a","width":20000,"height":100,"fps":50}]})");
     bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":0}]})");
     bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":50},{"id":"a","width":100,"height":100,"fps":50}]})");
-    bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":50},{"id":"b","width":100,"height":100,"fps":50},{"id":"c","width":100,"height":100,"fps":50}]})");
+    std::string nine;
+    for (int i = 0; i < 9; i++) nine += (i ? "," : "") + std::string(R"({"id":"s)") + std::to_string(i) + R"(","width":100,"height":100,"fps":50})";
+    bad((R"({"type":"frames","streams":[)" + nine + "]}").c_str());
     bad(R"({"type":"frameDone","id":"main"})");
 
     bad("");

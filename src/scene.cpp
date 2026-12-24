@@ -74,7 +74,7 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
                     if (other.id == s.id) return error = "two streams with one name", std::nullopt;
                 f.streams.push_back(std::move(s));
             }
-            if (f.streams.size() > 2) return error = "more than two streams", std::nullopt;
+            if (f.streams.size() > 8) return error = "more than eight streams", std::nullopt;
             return f;
         }
         if (type == "frameDone") return FrameDoneMsg{j.at("id").get<std::string>(), j.at("slot").get<int>()};
