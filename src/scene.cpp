@@ -37,6 +37,11 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
             if (r.ec != std::errc() || r.ptr != hex.data() + hex.size() || !t.handle) return error = "handle is not a hexadecimal number", std::nullopt;
             return t;
         }
+        if (type == "pictures") {
+            PicturesMsg p{j.at("width").get<int>()};
+            if (p.width < 0) return error = "width is negative", std::nullopt;
+            return p;
+        }
         return error = "unknown message type: " + type, std::nullopt;
     } catch (const json::exception& e) {
         return error = e.what(), std::nullopt;

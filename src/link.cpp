@@ -36,7 +36,7 @@ std::unique_ptr<Link> Link::open(const std::string& name, const std::string& gre
     if (l->pipe == INVALID_HANDLE_VALUE) return error = "cannot open the pipe: " + hresultText(HRESULT_FROM_WIN32(code)), nullptr;
     l->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     l->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    l->greeting = greeting + "\n";
+    if (!greeting.empty()) l->greeting = greeting + "\n";
     l->thread = std::thread([p = l.get()] { p->run(); });
     return l;
 }
@@ -62,6 +62,15 @@ void Link::send(const std::string& text) {
     if (out.size() > LONGEST) return; // the client does not read
     out += text + "\n";
     SetEvent(wake);
+}
+
+bool Link::sendBytes(std::string&& bytes) {
+    if (!client) return false;
+    std::lock_guard g(m);
+    if (!out.empty()) return false;
+    out = std::move(bytes);
+    SetEvent(wake);
+    return true;
 }
 
 bool Link::transfer(bool write, void* data, DWORD size, DWORD& done) {

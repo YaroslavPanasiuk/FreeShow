@@ -18,6 +18,7 @@ class Link {
     ~Link();
     bool next(Line& line);
     void send(const std::string& text); // dropped when nobody is connected
+    bool sendBytes(std::string&& bytes); // false: the last ones have not left yet, or nobody is connected
     bool connected() const { return client; }
 
   private:

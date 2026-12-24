@@ -82,6 +82,7 @@ std::shared_ptr<VideoFrame> Player::frameFor(int64_t refresh, double seconds, do
         } else if (s.queued >= 3) { // ready to run without a gap
             retire(std::move(playing));
             playing = std::move(coming);
+            playingPath = *wanted;
             clock.emplace(playing->info().fps, refreshHz);
             zeroRefresh = refresh;
             zeroSeconds = seconds;

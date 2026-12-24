@@ -26,7 +26,11 @@ int main() {
     if (auto s = as<SceneMsg>(R"({"type":"scene","video":null,"fill":[0,0,0]})")) CHECK(!s->video, "video should be empty");
     if (auto t = as<TextMsg>(R"({"type":"text","seq":7,"handle":"1a4c","width":1920,"height":1080})")) CHECK(t->seq == 7 && t->handle == 0x1a4c && t->width == 1920 && t->height == 1080, "text values");
 
+    if (auto p = as<PicturesMsg>(R"({"type":"pictures","width":640})")) CHECK(p->width == 640, "width");
+
     bad("");
+    bad(R"({"type":"pictures"})");
+    bad(R"({"type":"pictures","width":-1})");
     bad("{");
     bad("[1]");
     bad(R"({"v":1})");

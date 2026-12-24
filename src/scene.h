@@ -20,8 +20,12 @@ struct TextMsg {
     uint64_t handle = 0; // valid in the sender's process
     int width = 0, height = 0;
 };
+// small copies of the video, for previews
+struct PicturesMsg {
+    int width = 0; // 0 for none
+};
 struct Quit {};
-using Message = std::variant<Hello, SceneMsg, TextMsg, Quit>;
+using Message = std::variant<Hello, SceneMsg, TextMsg, PicturesMsg, Quit>;
 
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 

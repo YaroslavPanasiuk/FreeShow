@@ -12,6 +12,7 @@ class Player {
     void show(std::optional<std::string> path); // the same path again changes nothing
     // the frame for the picture that will be visible at this refresh; null for none
     std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
+    const std::string& path() const { return playingPath; } // of the video frameFor() last returned
     bool takeError(std::string& text);
     bool takePlaying(std::string& path); // once for every show() whose video is on screen
 
@@ -35,6 +36,6 @@ class Player {
     std::vector<std::future<void>> retiring;
     int64_t zeroRefresh = 0, lastIndex = -1;
     double zeroSeconds = 0;
-    std::string error;
+    std::string error, playingPath;
     bool reported = false, announce = false;
 };

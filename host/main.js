@@ -86,6 +86,7 @@ function connect() {
 function start() {
     const args = ["--display", option("display", "\\\\.\\DISPLAY1"), "--pipe", pipe, "--gpu", option("gpu", "auto"), "--max-seconds", option("max-seconds", "600")]
     if (option("stats", "")) args.push("--stats", option("stats", ""))
+    if (process.env.ENGINE_PICTURES) args.push("--pictures", process.env.ENGINE_PICTURES)
     engine = spawn(option("engine", path.join(__dirname, "../build/fsengine.exe")), args, { stdio: ["ignore", "pipe", "pipe"] })
     log("engine started", engine.pid)
     for (const s of [engine.stdout, engine.stderr]) s.on("data", (d) => log(String(d).trim()))

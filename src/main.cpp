@@ -1,5 +1,6 @@
 #include "link.h"
 #include "output.h"
+#include "pictures.h"
 #include "player.h"
 #include "renderer.h"
 #include "scene.h"
@@ -8,6 +9,7 @@
 #include <map>
 
 // fsengine --display \\.\DISPLAY1 | --at x,y [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600] [--alone-seconds 0]
+// --pictures: make copies this wide even without a preview, for measuring
 // --at: the screen that holds this pixel; --alone-seconds: end when nobody has been connected for so long; 0 for never
 int wmain(int argc, wchar_t** argv) {
     std::map<std::string, std::string> options{{"display", "\\\\.\\DISPLAY1"}, {"gpu", "auto"}, {"max-seconds", "600"}};
@@ -35,10 +37,14 @@ int wmain(int argc, wchar_t** argv) {
     if (!device) return stop(2);
     auto renderer = Renderer::create(*device, error);
     if (!renderer) return stop(2);
-    std::unique_ptr<Link> link;
+    auto pictures = Pictures::create(*device, error);
+    if (!pictures) return stop(2);
+    std::unique_ptr<Link> link, pictureLink;
     if (options.count("pipe")) {
         link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart), error);
         if (!link) return stop(3);
+        pictureLink = Link::open(options["pipe"] + "-pictures", "", error);
+        if (!pictureLink) return stop(3);
     }
     auto output = Output::open(*device, wide(options["display"]), error);
     if (!output) return stop(4);
@@ -52,6 +58,9 @@ int wmain(int argc, wchar_t** argv) {
     TextLayer text(*device);
     std::array<uint8_t, 3> fill{0, 0, 0};
     if (options.count("file")) player.show(options["file"]);
+    const int always = std::atoi(options["pictures"].c_str());
+    int asked = 0;
+    int64_t copies = 0;
     const auto tell = [&](const std::string& what, const std::string& message) {
         std::fprintf(stderr, "fsengine: %s: %s\n", what.c_str(), message.c_str());
         if (link) link->send(errorText(what, message));
@@ -78,6 +87,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (scene->startAt != 0) tell("start", "a start time is not supported yet; playing from the start");
                 player.show(scene->video);
             }
+            if (auto* wish = std::get_if<PicturesMsg>(&*message)) asked = wish->width;
             if (auto* picture = std::get_if<TextMsg>(&*message)) {
                 if (!text.take(line.sender, picture->handle, picture->seq, error)) {
                     std::fprintf(stderr, "fsengine: text: %s\n", error.c_str());
@@ -90,6 +100,12 @@ int wmain(int argc, wchar_t** argv) {
 
         auto frame = player.frameFor(refresh, seconds, output->refreshHz());
         if (target) renderer->draw(target, width, height, frame.get(), text.view(), fill);
+        pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0);
+        if (frame) pictures->take(*frame, player.path(), seconds);
+        if (auto copy = pictures->ready()) {
+            copies++;
+            if (pictureLink) pictureLink->sendBytes(pictureBytes(*copy));
+        }
         if (player.takeError(error)) tell("video", error);
         if (std::string path; link && player.takePlaying(path)) link->send(playingText(path));
 
@@ -97,8 +113,8 @@ int wmain(int argc, wchar_t** argv) {
             logged = t;
             const OutputStats& o = output->stats();
             const DecoderStats d = player.decoder().value_or(DecoderStats{});
-            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
-                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", o.waitMs, o.lockMs, o.drawMs, o.presentMs);
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, player.shown, player.repeated,
+                         player.skipped, player.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, o.waitMs, o.lockMs, o.drawMs, o.presentMs);
             output->resetLongest();
             std::fflush(log);
         }
