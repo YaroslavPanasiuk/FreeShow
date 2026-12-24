@@ -75,7 +75,7 @@ int wmain(int argc, wchar_t** argv) {
             if (auto* hello = std::get_if<Hello>(&*message); hello && hello->version != 1) tell("version", "this engine speaks version 1");
             if (auto* scene = std::get_if<SceneMsg>(&*message)) {
                 fill = scene->fill;
-                if (scene->startAt != 0) tell("video", "a start time is not supported yet; playing from the start");
+                if (scene->startAt != 0) tell("start", "a start time is not supported yet; playing from the start");
                 player.show(scene->video);
             }
             if (auto* picture = std::get_if<TextMsg>(&*message)) {
