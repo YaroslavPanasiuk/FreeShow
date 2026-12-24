@@ -49,6 +49,8 @@ std::string helloText(const std::string& gpu, uint64_t luid) {
     return write({{"type", "hello"}, {"v", 1}, {"gpu", gpu}, {"luid", hex}});
 }
 
+std::string playingText(const std::string& path) { return write({{"type", "playing"}, {"path", path}}); }
+
 std::string textDoneText(int64_t seq, const std::string& error) {
     json j = {{"type", "textDone"}, {"seq", seq}};
     if (!error.empty()) j["error"] = error;

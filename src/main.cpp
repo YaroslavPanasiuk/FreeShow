@@ -7,7 +7,8 @@
 #include <cstdio>
 #include <map>
 
-// fsengine --display \\.\DISPLAY1 [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600]
+// fsengine --display \\.\DISPLAY1 | --at x,y [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600] [--alone-seconds 0]
+// --at: the screen that holds this pixel; --alone-seconds: end when nobody has been connected for so long; 0 for never
 int wmain(int argc, wchar_t** argv) {
     std::map<std::string, std::string> options{{"display", "\\\\.\\DISPLAY1"}, {"gpu", "auto"}, {"max-seconds", "600"}};
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -15,12 +16,21 @@ int wmain(int argc, wchar_t** argv) {
         if (name.rfind("--", 0) == 0) options[name.substr(2)] = utf8(argv[i + 1]);
     }
     const double maxSeconds = std::atof(options["max-seconds"].c_str());
+    const double aloneSeconds = std::atof(options["alone-seconds"].c_str());
     std::string error;
     const auto stop = [&](int code) {
         std::fprintf(stderr, "fsengine: %s\n", error.c_str());
         return code;
     };
 
+    if (options.count("at")) {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // the position is in real pixels
+        POINT point{};
+        MONITORINFOEXW monitor{};
+        monitor.cbSize = sizeof monitor;
+        if (sscanf_s(options["at"].c_str(), "%ld,%ld", &point.x, &point.y) != 2 || !GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONULL), &monitor)) return error = "no screen at " + options["at"], stop(4);
+        options["display"] = utf8(monitor.szDevice);
+    }
     auto device = Device::create(options["gpu"], error, wide(options["display"]));
     if (!device) return stop(2);
     auto renderer = Renderer::create(*device, error);
@@ -48,10 +58,12 @@ int wmain(int argc, wchar_t** argv) {
     };
 
     const ULONGLONG begun = GetTickCount64();
-    ULONGLONG logged = begun;
+    ULONGLONG logged = begun, connected = begun;
     output->run([&](int64_t refresh, double seconds, ID3D11RenderTargetView* target, int width, int height) {
         const ULONGLONG t = GetTickCount64();
         if (maxSeconds > 0 && t - begun > maxSeconds * 1000) return false;
+        if (link && link->connected()) connected = t;
+        if (link && aloneSeconds > 0 && t - connected > aloneSeconds * 1000) return false;
         Link::Line line;
         while (link && link->next(line)) {
             auto message = parseMessage(line.text, error);
@@ -79,6 +91,7 @@ int wmain(int argc, wchar_t** argv) {
         auto frame = player.frameFor(refresh, seconds, output->refreshHz());
         if (target) renderer->draw(target, width, height, frame.get(), text.view(), fill);
         if (player.takeError(error)) tell("video", error);
+        if (std::string path; link && player.takePlaying(path)) link->send(playingText(path));
 
         if (log && t - logged >= 1000) {
             logged = t;

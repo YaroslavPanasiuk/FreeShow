@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,7 @@ class Link {
     ~Link();
     bool next(Line& line);
     void send(const std::string& text); // dropped when nobody is connected
+    bool connected() const { return client; }
 
   private:
     Link() = default;
@@ -29,4 +31,5 @@ class Link {
     std::deque<Line> in;
     std::string out;
     std::thread thread;
+    std::atomic<bool> client{false};
 };

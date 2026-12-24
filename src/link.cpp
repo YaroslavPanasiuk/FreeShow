@@ -96,6 +96,7 @@ void Link::run() {
             {
                 std::lock_guard g(m);
                 out = greeting;
+                client = true;
                 SetEvent(wake);
             }
             std::string line;
@@ -137,6 +138,7 @@ void Link::run() {
                 }
             }
             CloseHandle(r.hEvent);
+            client = false;
         }
         DisconnectNamedPipe(pipe);
     }

@@ -24,7 +24,11 @@ void Player::begin() {
 }
 
 void Player::show(std::optional<std::string> path) {
-    if (path == wanted) return;
+    if (path == wanted) {
+        announce = playing && !coming && !opening.valid(); // whoever asks again wants to know too
+        return;
+    }
+    announce = false;
     wanted = std::move(path);
     retire(std::move(coming));
     if (!wanted) {
@@ -40,6 +44,13 @@ bool Player::takeError(std::string& text) {
     if (error.empty()) return false;
     text = std::move(error);
     error.clear();
+    return true;
+}
+
+bool Player::takePlaying(std::string& path) {
+    if (!announce || !wanted) return false;
+    announce = false;
+    path = *wanted;
     return true;
 }
 
@@ -76,6 +87,7 @@ std::shared_ptr<VideoFrame> Player::frameFor(int64_t refresh, double seconds, do
             zeroSeconds = seconds;
             lastIndex = -1;
             reported = false;
+            announce = true;
         }
     }
     if (!playing) return nullptr;

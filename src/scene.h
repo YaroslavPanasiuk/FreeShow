@@ -26,5 +26,6 @@ using Message = std::variant<Hello, SceneMsg, TextMsg, Quit>;
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 
 std::string helloText(const std::string& gpu, uint64_t luid);
+std::string playingText(const std::string& path);
 std::string textDoneText(int64_t seq, const std::string& error);
 std::string errorText(const std::string& what, const std::string& message);

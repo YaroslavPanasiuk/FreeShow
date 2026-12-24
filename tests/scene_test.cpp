@@ -39,6 +39,7 @@ int main() {
     bad(R"({"type":"text","seq":"7","handle":"1a","width":1,"height":1})");
 
     CHECK(textDoneText(7, "") == R"({"seq":7,"type":"textDone"})", "%s", textDoneText(7, "").c_str());
+    CHECK(playingText("C:/Відео/a.mp4") == R"({"path":"C:/Відео/a.mp4","type":"playing"})", "%s", playingText("C:/Відео/a.mp4").c_str());
     CHECK(errorText("video", "bad \xff").find("bad") != std::string::npos, "broken text must not throw");
     std::printf(failures ? "scene: %d failures\n" : "scene: all passed\n", failures);
     return failures ? 1 : 0;

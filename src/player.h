@@ -13,6 +13,7 @@ class Player {
     // the frame for the picture that will be visible at this refresh; null for none
     std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
     bool takeError(std::string& text);
+    bool takePlaying(std::string& path); // once for every show() whose video is on screen
 
     int64_t shown = 0, repeated = 0, skipped = 0, late = 0; // late: the frame that was due was not decoded yet
     std::optional<DecoderStats> decoder() const;
@@ -35,5 +36,5 @@ class Player {
     int64_t zeroRefresh = 0, lastIndex = -1;
     double zeroSeconds = 0;
     std::string error;
-    bool reported = false;
+    bool reported = false, announce = false;
 };
