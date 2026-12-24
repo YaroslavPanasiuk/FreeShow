@@ -250,6 +250,23 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(100ms);
         got = e.watch(1);
         CHECK(got["c"].size() >= 24 && got["c"].size() <= 26, "25 a second: %zu", got["c"].size());
+
+        // it covers a window that shows the video already, so it waits until it is told what to show and that has faded in
+        e.main.say({{"type", "outputs"}, {"outputs", {hidden("a"), hidden("late")}}});
+        e.text("late");
+        CHECK(!e.wait({{"type", "shown"}, {"output", "late"}}, 3.5), "shown without a word about videos");
+        json faint = scene("late", {{1, A}});
+        faint["layers"][0]["alpha"] = 0.0;
+        e.main.say(faint);
+        CHECK(e.wait({{"type", "playing"}, {"output", "late"}, {"id", 1}}, 3), "it should play before it is shown");
+        CHECK(!e.wait({{"type", "shown"}, {"output", "late"}}, 1), "shown before the video has faded in");
+        e.main.say({{"type", "alpha"}, {"output", "late"}, {"at", 10.0}, {"values", {{1, 1.0}}}});
+        CHECK(e.wait({{"type", "shown"}, {"output", "late"}}, 1), "not shown with the complete picture");
+        // without a video, too
+        e.main.say({{"type", "outputs"}, {"outputs", {hidden("a"), hidden("plain")}}});
+        e.main.say(scene("plain", {}));
+        e.text("plain");
+        CHECK(e.wait({{"type", "shown"}, {"output", "plain"}}, 2), "not shown without a video");
         std::lock_guard g(e.m);
         int errors = 0;
         for (auto& j : e.heard) errors += j["type"] == "error";

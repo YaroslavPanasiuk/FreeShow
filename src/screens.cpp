@@ -42,7 +42,6 @@ std::optional<ScreenStats> Screen::report() {
 
 void Screen::run() {
     std::string error;
-    begun = GetTickCount64();
     // the window belongs to the thread that opens it
     if (!wish.screen) output = Output::open(shared.device, wish.width, wish.height, wish.fps);
     else {
@@ -76,6 +75,7 @@ void Screen::take(Item& item, double seconds) {
     if (std::holds_alternative<Hello>(item)) told = false;
     else if (auto* s = std::get_if<Scene>(&item)) {
         fill = s->scene.fill;
+        sceneKnown = true;
         layers->scene(s->scene, s->players, seconds);
     } else if (auto* a = std::get_if<AlphaMsg>(&item)) layers->alpha(*a, seconds);
     else if (auto* p = std::get_if<PicturesMsg>(&item)) asked = p->width, every = p->every / 1000.0;
@@ -120,10 +120,11 @@ bool Screen::prepare(int64_t refresh, double seconds) {
 
     if (!atOnce && !complete) {
         const int newest = layers->newest();
-        const bool playing = std::any_of(frames->begin(), frames->end(), [&](auto& l) { return l.id == newest && l.frame; });
-        // a page without a video says nothing about one, so give it time
-        if (!videoSince && (playing || (layers->empty() && lastText && t - begun > 2500))) videoSince = t;
-        if (videoSince) complete = (lastText && t - lastText > 300) || t - videoSince > 3000;
+        const auto video = std::find_if(frames->begin(), frames->end(), [&](auto& l) { return l.id == newest && l.frame; });
+        const bool none = sceneKnown && layers->empty();
+        if (!videoSince && (none || video != frames->end())) videoSince = t;
+        const bool full = none || (video != frames->end() && video->alpha > 0.99);
+        if (videoSince) complete = (full && lastText && t - lastText > 300) || t - videoSince > 3000;
         if (complete) output->reveal();
     }
     if (link && !told && output->visible() && link->connected()) {

@@ -104,7 +104,8 @@ class Screen : Drawing {
     int asked = 0;
     // The window opens when the picture is complete, because it covers one that is. Then the other side is told.
     bool complete = false, told = false;
-    ULONGLONG begun = 0, lastText = 0, videoSince = 0;
+    bool sceneKnown = false;
+    ULONGLONG lastText = 0, videoSince = 0;
 
     std::thread thread;
 };
