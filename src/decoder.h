@@ -18,6 +18,7 @@ struct VideoFrame {
 };
 
 struct ClipInfo {
+    bool hasSound = false;
     int width = 0, height = 0;
     double fps = 0;
     int64_t frames = 0; // in one loop; an estimate until the first loop has ended

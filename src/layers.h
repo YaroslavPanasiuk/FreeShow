@@ -36,6 +36,7 @@ class Layers {
         Fade fade;
         std::unique_ptr<Player> player;
         int64_t order;
+        double until = 1e18; // when a video that is no longer in the scene goes
     };
     Layer* find(int id);
 

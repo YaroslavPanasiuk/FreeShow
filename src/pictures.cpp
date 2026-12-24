@@ -84,7 +84,7 @@ bool Pictures::resize(int w, int h) {
 
 void Pictures::take(const VideoFrame& v, const std::string& path, double seconds) {
     if (!wanted || !v.luma || v.width < 2 || v.height < 2) return;
-    const bool other = path != lastPath || v.index < lastIndex;
+    const bool other = path != lastPath || v.index < lastIndex || (v.index == lastIndex && v.time != lastTime);
     if (!other && (v.index == lastIndex || (lastIndex >= 0 && seconds - last < apart))) return;
     const int w = std::max(2, std::min({wanted, v.width, WIDEST}) & ~1);
     const int h = std::max(2, (int)std::lround((double)w * v.height / v.width / 2) * 2);
@@ -133,6 +133,7 @@ void Pictures::take(const VideoFrame& v, const std::string& path, double seconds
     next = (next + 1) % slots.size();
     last = seconds;
     lastIndex = v.index;
+    lastTime = v.time;
     lastPath = path;
 }
 

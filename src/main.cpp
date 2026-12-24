@@ -7,6 +7,7 @@
 #include "textlayer.h"
 #include <cstdio>
 #include <algorithm>
+#include <array>
 #include <map>
 
 // fsengine --display \\.\DISPLAY1 | --at x,y [--file video] [--pipe name] [--gpu auto|nvidia|intel|amd] [--stats file.jsonl] [--max-seconds 600] [--alone-seconds 0]
@@ -38,8 +39,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!device) return stop(2);
     auto renderer = Renderer::create(*device, error);
     if (!renderer) return stop(2);
-    auto pictures = Pictures::create(*device, error);
-    if (!pictures) return stop(2);
+    struct Copier {
+        std::unique_ptr<Pictures> pictures;
+        int layer = 0;
+    };
+    std::array<Copier, Layers::DECODING> copiers; // both videos of a crossfade go on in the preview
+    for (auto& c : copiers)
+        if (!(c.pictures = Pictures::create(*device, error))) return stop(2);
     std::unique_ptr<Link> link, pictureLink;
     if (options.count("pipe")) {
         link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart), error);
@@ -119,9 +125,22 @@ int wmain(int argc, wchar_t** argv) {
         if (target) renderer->draw(target, width, height, videos, text.view(), fill);
         const auto newest = std::find_if(frames.begin(), frames.end(), [&](auto& l) { return l.id == layers.newest(); });
         const VideoFrame* frame = newest == frames.end() ? nullptr : newest->frame.get();
-        pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0, always ? Pictures::EVERY : every);
-        if (frame) pictures->take(*frame, *newest->path, seconds);
-        if (auto copy = pictures->ready()) {
+        for (auto& c : copiers)
+            if (std::none_of(frames.begin(), frames.end(), [&](auto& l) { return l.id == c.layer; })) c.layer = 0;
+        for (auto l = frames.rbegin(); l != frames.rend(); ++l) {
+            // receivers know a video by its path: of two with the same one the newer counts
+            if (!l->frame || std::any_of(frames.begin(), frames.end(), [&](auto& o) { return o.id > l->id && o.frame && *o.path == *l->path; })) continue;
+            auto c = std::find_if(copiers.begin(), copiers.end(), [&](auto& c) { return c.layer == l->id; });
+            if (c == copiers.end()) c = std::find_if(copiers.begin(), copiers.end(), [](auto& c) { return !c.layer; });
+            if (c == copiers.end()) continue;
+            c->layer = l->id;
+            c->pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0, always ? Pictures::EVERY : every);
+            c->pictures->take(*l->frame, *l->path, seconds);
+        }
+        for (auto& c : copiers) {
+            auto copy = c.pictures->ready();
+            if (!c.layer) c.pictures->want(0);
+            if (!copy || !c.layer) continue;
             copies++;
             if (pictureLink) pictureLink->sendBytes(pictureBytes(*copy));
         }

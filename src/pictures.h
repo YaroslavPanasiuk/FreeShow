@@ -40,6 +40,7 @@ class Pictures {
     int wanted = 0, width = 0, height = 0;
     double last = -1, apart = EVERY;
     int64_t lastIndex = -1;
+    double lastTime = -1; // of the frame in its clip
     std::string lastPath;
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> lumaPixel, chromaPixel;

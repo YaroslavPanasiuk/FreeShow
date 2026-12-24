@@ -16,10 +16,13 @@ template <class T> bool done(const std::future<T>& f) { return f.wait_for(0s) ==
 
 Closing::~Closing() = default; // waits for each of them
 
-void Closing::add(std::unique_ptr<Decoder> decoder) {
-    if (!decoder) return;
+void Closing::add(std::unique_ptr<Decoder> decoder, std::shared_ptr<VideoFrame> last) {
+    if (!decoder && !last) return;
     std::erase_if(running, [](auto& f) { return done(f); });
-    running.push_back(std::async(std::launch::async, [d = std::move(decoder)]() mutable { d.reset(); }));
+    running.push_back(std::async(std::launch::async, [d = std::move(decoder), f = std::move(last)]() mutable {
+        d.reset();
+        f.reset();
+    }));
 }
 
 void Closing::add(std::future<Opened> opening) {
@@ -40,7 +43,10 @@ Player::Player(Device& device, Closing& c, PlayerCounters& n, const LayerMsg& l)
     });
 }
 
-Player::~Player() { freeze(); }
+Player::~Player() {
+    closing.add(std::move(opening));
+    closing.add(std::move(decoder), std::move(held));
+}
 
 void Player::freeze() {
     closing.add(std::move(opening));
@@ -79,6 +85,7 @@ void Player::followSound(double seconds) {
     soundNew = false;
     if (!sound || paused || waiting || !held || !decoder) return;
     const ClipInfo clip = decoder->info();
+    if (!clip.hasSound) return;
     const double length = clip.frames / clip.fps;
     double off = soundTime + (seconds - soundAt) - held->time; // more than 0: the picture is late
     if (loop && length > 0) off = std::remainder(off, length);

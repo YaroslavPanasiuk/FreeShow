@@ -15,7 +15,8 @@ struct Opened {
 class Closing {
   public:
     ~Closing();
-    void add(std::unique_ptr<Decoder> decoder);
+    // the last frame too: with it can go the whole graphics device of its decoder, which takes up to a second
+    void add(std::unique_ptr<Decoder> decoder, std::shared_ptr<VideoFrame> last = nullptr);
     void add(std::future<Opened> opening);
 
   private:

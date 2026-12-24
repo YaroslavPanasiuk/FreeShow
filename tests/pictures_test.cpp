@@ -86,6 +86,11 @@ int main(int argc, char** argv) {
     p->take(*f, "a", 7);
     pic = arrives(*p);
     CHECK(pic && pic->width == 320 && pic->height == 180, "the new size");
+    // a jump in a paused video: the same number, another frame
+    VideoFrame jumped = *f;
+    jumped.time += 1;
+    p->take(jumped, "a", 7.5);
+    CHECK(arrives(*p), "no picture after a jump");
     // nobody fetches them: they are dropped and nothing waits
     for (int i = 0; i < 20; i++) {
         auto g = dec->waitFor(161 + i, 1000);

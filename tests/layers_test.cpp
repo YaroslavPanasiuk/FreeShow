@@ -3,6 +3,7 @@
 #include "barcode.h"
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <thread>
 
@@ -80,8 +81,10 @@ int main(int argc, char** argv) {
         CHECK(second == 0, "the second video missed %d frames", second);
         CHECK(s.layers.decoding() == 2, "%d decoders", s.layers.decoding());
         CHECK(s.layers.takeStarted() == std::vector<int>{3}, "the same file under another number did not start");
-        // gone at once
+        // the fade is shown a moment later, so the others stay for that long, in their order
         s.layers.scene(scene({layer(3, A)}), s.seconds());
+        s.run(0.02, [&](auto& shown) { CHECK(shown.size() == 3 && shown[0].id == 1 && shown[1].id == 2 && shown[2].id == 3, "%zu layers right after", shown.size()); });
+        s.run(0.06);
         s.run(0.1, [&](auto& shown) { CHECK(shown.size() == 1 && shown[0].id == 3 && shown[0].frame, "one layer should be left"); });
 
         // pause: the same picture, then the next one
@@ -143,14 +146,17 @@ int main(int argc, char** argv) {
         s.run(1, [&](auto& shown) { n = s.number(shown[0]); });
         CHECK(n > 10 && n < 60, "after switching the loop on: frame %d", n);
     }
-    for (bool sound : {true, false}) {
-        // FreeShow's time is 0.2 s ahead: only a video with sound follows, and evenly
+    const std::string withSound = (std::filesystem::temp_directory_path() / "fsengine_sound.mp4").string();
+    std::system(("ffmpeg -v error -y -i \"" + A + "\" -f lavfi -i sine=440 -c:v copy -c:a aac -shortest \"" + withSound + "\"").c_str());
+    for (int kind = 0; kind < 3; kind++) {
+        // FreeShow's time is 0.2 s ahead: only a video that is heard follows, and evenly
+        const bool sound = kind == 0, track = kind != 1;
         Screen s(*d);
-        s.layers.scene(scene({layer(1, A)}), 0);
+        s.layers.scene(scene({layer(1, track ? withSound : A)}), 0);
         s.run(0.6);
         double at = 0;
         s.run(0.02, [&](auto& shown) { at = shown[0].frame->time; });
-        s.layers.clock(clockOf(1, at + 0.2, false, false, true, sound), s.seconds());
+        s.layers.clock(clockOf(1, at + 0.2, false, false, true, kind != 2), s.seconds());
         const double since = s.seconds();
         int last = -1, sinceSkip = 99;
         double off = 9;
@@ -163,7 +169,7 @@ int main(int argc, char** argv) {
             last = n;
             off = at + 0.2 + s.seconds() - since - shown[0].frame->time;
         });
-        CHECK(sound ? std::abs(off) < 0.045 : off > 0.17 && off < 0.23, "%s sound: %.3f s behind", sound ? "with" : "without", off);
+        CHECK(sound ? std::abs(off) < 0.045 : off > 0.17 && off < 0.23, "kind %d: %.3f s behind", kind, off);
     }
     {
         Screen s(*d);

@@ -14,11 +14,23 @@ void Layers::scene(const SceneMsg& s, double seconds) {
         Layer* known = find(m.id);
         if (known && known->path == m.path && known->player) {
             known->fade.set(s.at, m.alpha, seconds);
+            known->until = 1e18;
             now.push_back(std::move(*known));
             known->player = nullptr;
         } else now.push_back({m.id, m.path, Fade(m.alpha), nullptr, 0});
     }
-    // the ones that are gone make room first
+    // the fade is shown a moment later than reported, so the others stay for that long where they were
+    for (size_t i = 0; i < layers.size(); i++) {
+        Layer& old = layers[i];
+        if (!old.player) continue;
+        size_t at = 0;
+        for (size_t k = 0; k < now.size(); k++)
+            if (i && now[k].id == layers[i - 1].id) at = k + 1;
+        old.until = std::min(old.until, seconds + Fade::DELAY);
+        const int id = old.id;
+        if (std::any_of(now.begin(), now.end(), [&](auto& l) { return l.id == id; })) continue; // the number means another file now
+        now.insert(now.begin() + at, std::move(old));
+    }
     layers = std::move(now);
     for (Layer& l : layers) {
         if (l.player) continue;
@@ -45,6 +57,7 @@ void Layers::clock(const ClockMsg& c, double) {
 
 const std::vector<Drawn>& Layers::frames(int64_t refresh, double seconds, double refreshHz) {
     drawn.clear();
+    std::erase_if(layers, [&](const Layer& l) { return l.until <= seconds; });
     for (Layer& l : layers) drawn.push_back({l.id, l.player->frameFor(refresh, seconds, refreshHz), l.fade.value(seconds), &l.path});
     return drawn;
 }

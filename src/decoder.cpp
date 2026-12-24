@@ -213,6 +213,7 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     if (r < 0) return error = "cannot start the decoder: " + avText(r), false;
 
     timeBase = av_q2d(s->time_base);
+    clip.hasSound = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
     clip.width = s->codecpar->width;
     clip.height = s->codecpar->height;
     clip.fps = av_q2d(s->avg_frame_rate.num ? s->avg_frame_rate : s->r_frame_rate);
