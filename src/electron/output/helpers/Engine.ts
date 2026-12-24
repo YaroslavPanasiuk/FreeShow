@@ -131,6 +131,7 @@ export class Engine {
     }
 
     private static shareOut() {
+        if (this.gaveUp) return // all of them are leaving
         const [screens, hidden] = [true, false].map((s) => [...this.outputs.values()].filter((o) => !!o.display === s))
         const all = OutputHelper.getKeys().filter((id) => !this.refused.has(id)).map((id) => this.served(id))
         const own = ownPictures(all, screens, (a, b) => RenderGroups.sameLook(a, b), hidden.map((o) => o.id))
