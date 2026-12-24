@@ -61,6 +61,19 @@ static void jumps(Device& d, const fs::path& clip) {
     dec->seek(1, false);
     lands(50, "after the end");
 
+    // a second viewer that is a little behind still gets its own frame, but none from before a jump
+    dec->setLoop(true);
+    dec->seek(2, false);
+    CHECK(dec->waitFor(10, 4000), "ten frames after the jump");
+    for (int i : {9, 8, 10}) {
+        f = dec->frameAt(i);
+        CHECK(f && f->index == i && readBarcode(d, *f, staging) == 100 + i, "a viewer behind asked for %d and got %lld", i, f ? (long long)f->index : -1LL);
+    }
+    dec->seek(4, false);
+    f = dec->waitFor(0, 4000);
+    f = dec->frameAt(0);
+    CHECK(f && readBarcode(d, *f, staging) == 200, "a frame from before the jump");
+
     Decoder::Start later;
     later.at = 12.4;
     dec = Decoder::open(d, clip.wstring(), error, later);

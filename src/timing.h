@@ -1,10 +1,18 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 
 // How a running video goes on, for others that have to keep step with it.
 struct Beat {
     double fps = 0;   // 0: it stands, or changes at fixed refreshes
     double since = 0; // seconds since the shown frame was due
+};
+
+// How far a clock's frames are behind real time, in frames. A second screen with the same video keeps close to it,
+// so the two are never more than one frame apart, although each counts its own refreshes.
+struct Behind {
+    double frames = 0; // in the middle of a refresh
+    double spread = 0; // to both sides, because the frames do not change exactly with the refreshes
 };
 
 // Decides which video frame belongs to which screen refresh. No graphics code, so it can be tested on its own.
@@ -13,7 +21,9 @@ class FrameClock {
     FrameClock(double clipFps, double refreshHz);
 
     // refresh: number of the screen refresh that will show the picture; seconds: its time since the start
-    int64_t frameFor(int64_t refresh, double seconds);
+    // lead: of the screen that this one follows
+    int64_t frameFor(int64_t refresh, double seconds, const std::optional<Behind>& lead = {});
+    Behind behind() const { return delay; }
 
     // the refresh rate is close enough to a whole multiple of the clip rate to count refreshes
     bool locked() const { return perFrame > 0; }
@@ -26,6 +36,7 @@ class FrameClock {
     double offset = 0; // real time minus counted refreshes, smoothed
     int64_t anchorRefresh = 0, anchorFrame = 0, last = 0;
     Beat now;
+    Behind delay;
 };
 
 // Decides at which refreshes a picture goes out to a receiver with its own rate, such as NDI.

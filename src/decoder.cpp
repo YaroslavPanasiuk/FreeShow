@@ -86,6 +86,7 @@ int framesKept(int codec, int level, int width, int height) {
 struct SharedFrame : VideoFrame {
     ComPtr<ID3D11Texture2D> decoderSide;
     uint64_t complete = 0; // value of the fence once the copy is done
+    int64_t jump = 0;      // the number of the jump it was shown after
 };
 
 // Decoding runs on a Direct3D device of its own. On one common device the NVIDIA driver lets drawing wait for decoding,
@@ -109,6 +110,7 @@ struct Decoder::Impl {
     std::deque<std::shared_ptr<SharedFrame>> queue, recent;
     std::vector<std::shared_ptr<SharedFrame>> pool;
     std::shared_ptr<SharedFrame> current;
+    int64_t jumps = 0;
     ClipInfo clip;
     DecoderStats counters;
     std::atomic<bool> stop{false};
@@ -442,11 +444,16 @@ std::shared_ptr<VideoFrame> Decoder::frameAt(int64_t index) {
         if (impl->current) impl->recent.push_back(impl->current);
         if (impl->recent.size() > IN_USE) impl->recent.pop_front();
         impl->current = impl->queue.front();
+        impl->current->jump = impl->jumps;
         impl->queue.pop_front();
         moved = true;
     }
     if (moved) impl->changed.notify_all();
     if (!impl->current || impl->current->index < index) impl->counters.starved++;
+    // another screen may be a frame ahead
+    if (impl->current && impl->current->index > index)
+        for (auto f = impl->recent.rbegin(); f != impl->recent.rend(); ++f)
+            if ((*f)->jump == impl->jumps && (*f)->index <= index) return *f;
     return impl->current;
 }
 
@@ -465,6 +472,7 @@ void Decoder::seek(double at, bool moving, Clock::time_point since) {
     std::lock_guard g(impl->m);
     impl->wanted = Start{std::max(0.0, at), moving, since};
     impl->counters.ended = false;
+    impl->jumps++;
     impl->queue.clear();
     if (impl->current) impl->recent.push_back(std::move(impl->current)); // still being drawn
     impl->current = nullptr;

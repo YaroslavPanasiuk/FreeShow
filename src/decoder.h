@@ -47,7 +47,7 @@ class Decoder {
     static std::unique_ptr<Decoder> open(Device& device, const std::wstring& path, std::string& error, Start start = {}, bool loop = true);
     ~Decoder();
 
-    // the newest decoded frame not later than index; older ones are dropped. Empty until the first frame is ready.
+    // the newest decoded frame not later than index; all but the last few before it are dropped. Empty until the first frame is ready.
     std::shared_ptr<VideoFrame> frameAt(int64_t index);
     // blocks until the frame with this number is ready, for tests
     std::shared_ptr<VideoFrame> waitFor(int64_t index, int timeoutMs);

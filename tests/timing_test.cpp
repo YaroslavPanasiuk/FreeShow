@@ -59,7 +59,38 @@ static std::pair<int, int> picked(double clipFps, double screenHz, double ndiFps
     return {uneven, (int)got.size()};
 }
 
+// Two screens show one video for an hour; the second, never the faster one, keeps step with the first. Returns the most frames between them.
+static int64_t together(double fps, double hzA, double hzB, double phase, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> jitter(-0.002, 0.002);
+    FrameClock a(fps, hzA), b(fps, hzB);
+    int64_t ra = 0, rb = 0, fa = 0, fb = 0, most = 0, skipped = 0, back = 0;
+    while (ra < (int64_t)(hzA * 3600)) {
+        if (ra / hzA <= phase + rb / hzB) {
+            fa = a.frameFor(ra, ra / hzA + jitter(rng));
+            ra++;
+        } else {
+            const int64_t f = b.frameFor(rb, phase + rb / hzB + jitter(rng), a.behind());
+            if (rb && f < fb) back++;
+            if (rb && f > fb + 1) skipped += f - fb - 1;
+            fb = f;
+            rb++;
+        }
+        if (rb) most = std::max(most, std::abs(fa - fb));
+    }
+    // a slower screen has no refresh for some frames
+    const double expected = std::max(0.0, std::min(hzA, fps) - hzB) * 3600;
+    CHECK(back == 0 && skipped <= expected * 1.05 + 2, "%.3f and %.3f Hz: %lld frames skipped, %lld backwards", hzA, hzB, (long long)skipped, (long long)back);
+    return most;
+}
+
 int main() {
+    unsigned run = 1;
+    for (auto [hzA, hzB] : {std::pair{50.0, 50.0}, {50.0, 49.95}, {50.003, 49.997}, {120.0, 50.0}, {120.0, 60.0}, {60.0, 59.94}, {60.0, 50.0}, {100.0, 50.01}, {144.0, 49.97}})
+        for (double phase : {0.0, 0.007, 0.0135, 0.0199}) {
+            const int64_t apart = together(50, hzA, hzB, phase, run++);
+            CHECK(apart <= 1, "%.3f and %.3f Hz, started %.1f ms apart: up to %lld frames apart", hzA, hzB, phase * 1000, (long long)apart);
+        }
     for (unsigned seed = 1; seed <= 20; seed++) {
         {
             Result r = play(50, 50, 750, -1, seed);

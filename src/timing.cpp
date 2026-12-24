@@ -5,34 +5,48 @@
 FrameClock::FrameClock(double clipFps, double refreshHz) : fps(clipFps), hz(refreshHz) {
     const double n = std::round(hz / fps);
     if (n >= 1 && std::abs(hz / fps / n - 1) < 0.005) perFrame = (int64_t)n;
+    // the frame that is nearest at the refresh stands for one refresh
+    if (!perFrame) delay = {fps / hz / 2 - 0.5, fps / hz / 2};
 }
 
-int64_t FrameClock::frameFor(int64_t refresh, double seconds) {
+int64_t FrameClock::frameFor(int64_t refresh, double seconds, const std::optional<Behind>& lead) {
     // single times are a few milliseconds off, counted refreshes are not
     const double measured = seconds - refresh / hz;
     if (!started || std::abs(measured - offset) > 0.05) offset = measured;
     else offset += (measured - offset) * 0.02;
     const double due = (refresh / hz + offset) * fps;
 
+    // two screens show frames at most one apart while their delays differ by less than one
+    const double middle = lead ? lead->frames : 0;
+    const double most = lead ? std::clamp(0.97 - lead->spread - delay.spread, 0.0, 0.9) : 0.75;
+
     if (!perFrame) {
-        const int64_t frame = (int64_t)std::floor(due + 0.5);
+        if (lead) {
+            // slowly, so that no frame is left out on the way
+            const double off = middle - delay.frames, step = started ? 0.002 : 9;
+            if (std::abs(off) > most) delay.frames += std::clamp(off - std::copysign(most * 0.9, off), -step, step);
+        }
+        const double at = due - delay.frames + delay.spread;
+        const int64_t frame = (int64_t)std::floor(at);
         last = started ? std::max(last, frame) : frame;
         started = true;
-        now = {fps, std::max(0.0, due + 0.5 - (double)last) / fps};
+        now = {fps, std::max(0.0, at - (double)last) / fps};
         return last;
     }
 
     if (!started) {
         started = true;
         anchorRefresh = refresh;
-        anchorFrame = (int64_t)std::llround(due);
+        anchorFrame = (int64_t)std::llround(due - middle);
     }
-    const double error = due - (anchorFrame + (double)(refresh - anchorRefresh) / perFrame);
+    double error = due - (anchorFrame + (double)(refresh - anchorRefresh) / perFrame);
     if (std::abs(error) > 2) { // far off, for example after sleep
         anchorRefresh = refresh;
-        anchorFrame = (int64_t)std::llround(due);
-    } else if (error > 0.75) anchorFrame++;
-    else if (error < -0.75) anchorFrame--;
+        anchorFrame = (int64_t)std::llround(due - middle);
+        error = due - anchorFrame;
+    } else if (error - middle > most) anchorFrame++, error--;
+    else if (error - middle < -most) anchorFrame--, error++;
+    delay.frames = error;
     last = anchorFrame + (refresh - anchorRefresh) / perFrame;
     return last;
 }
