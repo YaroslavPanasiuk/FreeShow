@@ -14,9 +14,11 @@ class Sending {
     void newReader();                  // it has nothing to give back
     void done(const FrameDoneMsg& d);  // it has read one
     void poll();                       // streams that are ready
-    bool wanted() const { return !streams.empty() && link.connected(); }
-    // the output's finished picture at this refresh
-    void take(ID3D11RenderTargetView* target, int64_t refresh, double seconds, const Beat& video);
+    // which streams get the picture of this refresh; to be asked once for each, before it is drawn
+    void choose(int64_t refresh, double seconds, const Beat& video);
+    bool wanted() const;
+    // the output's finished picture, for the chosen ones
+    void take(ID3D11RenderTargetView* target);
     bool takeError(std::string& text);
     // pictures handed over, and left out because someone was behind
     std::pair<int64_t, int64_t> counts() const;
@@ -31,6 +33,7 @@ class Sending {
         FramePick pick;
         std::future<Opened> opening;
         std::unique_ptr<Frames> frames;
+        bool due = false;
     };
     void announce(const Stream& s);
     void end(Stream& s);

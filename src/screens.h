@@ -99,7 +99,7 @@ class Screen : Drawing {
     std::array<Copier, Layers::DECODING> copiers; // both videos of a crossfade go on in the preview
     std::array<uint8_t, 3> fill{0, 0, 0};
     const std::vector<Drawn>* frames = nullptr;
-    int64_t refreshNow = 0, copied = 0;
+    int64_t refreshNow = 0, chosen = -1, copied = 0;
     double secondsNow = 0, every = Pictures::EVERY;
     int asked = 0;
     // The window opens when the picture is complete, because it covers one that is. Then the other side is told.

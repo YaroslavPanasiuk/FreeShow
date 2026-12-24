@@ -66,10 +66,18 @@ void Sending::poll() {
     }
 }
 
-void Sending::take(ID3D11RenderTargetView* target, int64_t refresh, double seconds, const Beat& video) {
+void Sending::choose(int64_t refresh, double seconds, const Beat& video) {
+    for (auto& s : streams) s.due = s.pick.due(refresh, seconds, video) && s.frames && link.connected();
+}
+
+bool Sending::wanted() const {
+    return std::any_of(streams.begin(), streams.end(), [](auto& s) { return s.due; });
+}
+
+void Sending::take(ID3D11RenderTargetView* target) {
     ComPtr<ID3D11Texture2D> picture;
     for (auto& s : streams) {
-        if (!s.pick.due(refresh, seconds, video) || !s.frames || !link.connected()) continue;
+        if (!std::exchange(s.due, false)) continue;
         if (!picture) {
             ComPtr<ID3D11Resource> resource;
             target->GetResource(&resource);

@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <json.hpp>
 #include <map>
@@ -78,10 +80,22 @@ struct Engine {
         int width = 0;
     };
     std::map<std::string, Ring> rings; // by memory
+    std::string stats;
+    // how many pictures an output has drawn so far; written once a second
+    int64_t drawn(const std::string& output) {
+        std::ifstream file(stats);
+        int64_t n = -1;
+        for (std::string line; std::getline(file, line);)
+            if (const json j = json::parse(line, nullptr, false); !j.is_discarded())
+                for (auto& o : j["outputs"])
+                    if (o["id"] == output) n = o["refreshes"];
+        return n;
+    }
 
     bool start(const std::string& program, const std::string& gpu) {
         const std::string name = "screens-test-" + std::to_string(GetCurrentProcessId()) + gpu;
-        std::wstring line = wide("\"" + program + "\" --pipe " + name + " --gpu " + gpu + " --max-seconds 60");
+        stats = (std::filesystem::temp_directory_path() / (name + ".jsonl")).string();
+        std::wstring line = wide("\"" + program + "\" --pipe " + name + " --gpu " + gpu + " --max-seconds 60 --stats \"" + stats + "\"");
         STARTUPINFOW info{};
         info.cb = sizeof info;
         if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &info, &process)) return false;
@@ -160,7 +174,7 @@ static int uneven(const std::vector<Seen>& s) {
     return n;
 }
 static json hidden(const std::string& id, int w = 1920, int h = 1080, double fps = 50) { return {{"id", id}, {"size", {w, h}}, {"fps", fps}}; }
-static json stream(const std::string& id, const std::string& output, int w = 1920, int h = 1080) { return {{"id", id}, {"output", output}, {"width", w}, {"height", h}, {"fps", 50}}; }
+static json stream(const std::string& id, const std::string& output, int w = 1920, int h = 1080, int fps = 50) { return {{"id", id}, {"output", output}, {"width", w}, {"height", h}, {"fps", fps}}; }
 static json scene(const std::string& output, const std::vector<std::pair<int, std::string>>& videos, std::array<int, 3> fill = {0, 0, 0}) {
     json s{{"type", "scene"}, {"output", output}, {"at", 0}, {"fill", fill}, {"layers", json::array()}, {"videos", json::array()}};
     for (auto& [id, path] : videos) {
@@ -250,6 +264,18 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(100ms);
         got = e.watch(1);
         CHECK(got["c"].size() >= 24 && got["c"].size() <= 26, "25 a second: %zu", got["c"].size());
+
+        // with nobody receiving FreeShow asks for one picture a second, and no more are drawn; a receiver gets all of them at once
+        e.main.say({{"type", "frames"}, {"streams", json::array({stream("c", "c", 1280, 720, 1)})}});
+        std::this_thread::sleep_for(1500ms);
+        const int64_t before = e.drawn("c");
+        got = e.watch(3);
+        const int64_t idle = e.drawn("c") - before;
+        CHECK(before > 0 && idle >= 2 && idle <= 5 && got["c"].size() >= 2 && got["c"].size() <= 4, "idle: %d drawn, %zu sent in 3 s", (int)idle, got["c"].size());
+        e.main.say({{"type", "frames"}, {"streams", json::array({stream("c", "c", 1280, 720)})}});
+        std::this_thread::sleep_for(100ms);
+        got = e.watch(1);
+        CHECK(got["c"].size() >= 24 && got["c"].size() <= 26, "a receiver came: %zu", got["c"].size());
 
         // it covers a window that shows the video already, so it waits until it is told what to show and that has faded in
         e.main.say({{"type", "outputs"}, {"outputs", {hidden("a"), hidden("late")}}});

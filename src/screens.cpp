@@ -139,6 +139,9 @@ bool Screen::prepare(int64_t refresh, double seconds) {
     if (sending && sending->takeError(error)) shared.tell("frames", error);
     for (int id : layers->takeStarted())
         if (link) link->send(playingText(wish.id, id));
+    // while its screen is away, a refresh can come twice
+    if (sending && told && refresh != chosen) sending->choose(refresh, seconds, layers->beat());
+    chosen = refresh;
     return true;
 }
 
@@ -157,7 +160,7 @@ void Screen::draw(ID3D11RenderTargetView* target, int width, int height) {
     std::vector<VideoLayer> videos;
     for (auto& l : *frames) videos.push_back({l.frame.get(), l.alpha, l.fit});
     shared.renderer.draw(target, width, height, videos, text->view(), fill);
-    if (needed()) sending->take(target, refreshNow, secondsNow, layers->beat());
+    if (needed()) sending->take(target);
 
     const auto shows = [&](const Drawn& l) {
         if (!l.frame || !l.video) return false;
