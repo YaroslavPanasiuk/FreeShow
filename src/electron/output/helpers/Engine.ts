@@ -1,4 +1,4 @@
-import type { Rectangle } from "electron"
+import type { Display, Rectangle } from "electron"
 import { app, screen } from "electron"
 import { spawn } from "node:child_process"
 import net from "node:net"
@@ -18,7 +18,7 @@ const PAUSE_MS = 500
 const VENDORS: { [id: number]: string } = { 0x10de: "nvidia", 0x8086: "intel", 0x1002: "amd" }
 
 type Layer = { path: string; mediaStyle?: any; startAt?: number }
-type Running = { id: string; link: EngineLink; video: string | null }
+type Running = { id: string; link: EngineLink; video: string | null; display: Display }
 
 export class Engine {
     private static running: Running | null = null
@@ -30,6 +30,11 @@ export class Engine {
 
     static active(outputId: string) {
         return this.running?.id === outputId
+    }
+
+    /** the page that draws the text is laid out like the output on this screen, in its real pixels */
+    static display(outputId: string) {
+        return this.active(outputId) ? this.running!.display : null
     }
 
     static showsMedia(outputId: string) {
@@ -94,7 +99,7 @@ export class Engine {
                 log: (text) => this.log(text)
             }
         )
-        this.running = { id: outputId, link, video: null }
+        this.running = { id: outputId, link, video: null, display }
         this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
         // this page draws everything but the video; the window behind the engine goes on by itself
         OutputLifecycle.createCaptureSurface(outputId)

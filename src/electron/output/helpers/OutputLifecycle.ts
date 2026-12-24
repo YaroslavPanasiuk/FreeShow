@@ -318,7 +318,7 @@ export class OutputLifecycle {
                 const current = o.intendedBounds
                 if (!current || (current.width === size.width && current.height === size.height)) continue
                 OutputHelper.Bounds.updateBounds({ id: m, bounds: { ...current, width: size.width, height: size.height } })
-            } else if (o.captureWindow && !o.captureWindow.isDestroyed()) {
+            } else if (o.captureWindow && !o.captureWindow.isDestroyed() && !Engine.active(m)) {
                 const rb = OutputHelper.Bounds.getRenderBounds({ invisible: true }, { x: 0, y: 0, ...size })
                 o.captureWindow.setBounds({ x: 0, y: 0, width: rb.width, height: rb.height })
             }
@@ -380,16 +380,19 @@ export class OutputLifecycle {
         if (!bounds) return null
 
         // DPI-corrected so the hidden window yields the configured pixels
-        const renderBounds = OutputHelper.Bounds.getRenderBounds({ invisible: true }, bounds)
+        const shownOn = Engine.display(id)
+        const renderBounds = shownOn?.bounds || OutputHelper.Bounds.getRenderBounds({ invisible: true }, bounds)
         const options: BrowserWindowConstructorOptions = { ...outputOptions, ...renderBounds, show: false, skipTaskbar: true, alwaysOnTop: false, backgroundColor: output.transparent ? "#00000000" : "#000000" }
         const useSharedTexture = this.useSharedTextureCapture()
-        options.webPreferences = { ...outputOptions.webPreferences, offscreen: useSharedTexture ? { useSharedTexture: true } : true } as any
+        // offscreen pages ignore the scaling of the screen they are on
+        const scale = shownOn ? { deviceScaleFactor: shownOn.scaleFactor } : {}
+        options.webPreferences = { ...outputOptions.webPreferences, offscreen: useSharedTexture ? { useSharedTexture: true, ...scale } : true } as any
         this.avoidLinuxDisplaySizeShrink(options)
 
         const window = new BrowserWindow(options)
         window.setSkipTaskbar(true)
         // creation size is clamped to the display's work area, which would squeeze the picture; setBounds afterwards is not
-        const exact = { x: 0, y: 0, width: options.width!, height: options.height! }
+        const exact = { x: renderBounds.x, y: renderBounds.y, width: options.width!, height: options.height! }
         window.setBounds(exact)
         for (const delay of [10, 80]) setTimeout(() => !window.isDestroyed() && output.captureWindow === window && window.setBounds(exact), delay)
         this.attachOsrCapture(window, id)
