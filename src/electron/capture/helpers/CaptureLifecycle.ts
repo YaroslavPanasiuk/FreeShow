@@ -1,6 +1,7 @@
 import { isAudioEnabled } from "../../audio/processAudio"
 import { BlackmagicBridge as BlackmagicSender } from "../../blackmagic/BlackmagicBridge"
 import { OutputHelper } from "../../output/OutputHelper"
+import { Engine } from "../../output/helpers/Engine"
 import { getRtmpEncoderSetting } from "../../streaming/encoderDetection"
 import { OutputRecording } from "../../streaming/OutputRecording"
 import { EncoderBridge } from "../../streaming/RtmpBridge"
@@ -38,6 +39,9 @@ export class CaptureLifecycle {
             this.stopCapture(id)
             return
         }
+
+        // the engine cannot be captured yet
+        Engine.stop(id)
 
         // a displayed output is captured from a hidden offscreen surface, not capturePage on main.
         // On macOS, skip the offscreen capture surface for recorder-only capture on displayed outputs:
@@ -200,7 +204,7 @@ export class CaptureLifecycle {
         if (wasActive) console.info("Capture - stopping: " + id)
 
         // a displayed output that shares a render keeps its surface: that is its page
-        if (!OutputHelper.Lifecycle.sharesThroughSurface(id)) OutputHelper.Lifecycle.destroyCaptureSurface(id)
+        if (!OutputHelper.Lifecycle.sharesThroughSurface(id) && !Engine.active(id)) OutputHelper.Lifecycle.destroyCaptureSurface(id)
         delete output.captureOptions
         this.updateWebRtcHostState()
         this.updateEncoderState()

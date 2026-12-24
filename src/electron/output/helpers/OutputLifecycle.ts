@@ -19,6 +19,7 @@ import { wait } from "../../utils/helpers"
 import { ruleViolation } from "../../utils/ruleCheck"
 import { outputOptions } from "../../utils/windowOptions"
 import { OutputHelper } from "../OutputHelper"
+import { Engine } from "./Engine"
 import { MediaLayers } from "./MediaLayers"
 import { setOutputAlwaysOnTop, useOutputPanel } from "./OutputAlwaysOnTop"
 import { OutputPresenter } from "./OutputPresenter"
@@ -188,6 +189,7 @@ export class OutputLifecycle {
     // the send size follows this output; the render size follows its class
     static boundsChanged(data: { id: string; bounds: Rectangle }) {
         OutputHelper.Bounds.updateBounds(data)
+        Engine.moved(data.id, data.bounds)
         const output = OutputHelper.getOutput(data.id)
         const config = RenderGroups.getConfig(data.id)
         if (!output || !config || !data.bounds?.width || !data.bounds?.height) return
@@ -386,6 +388,10 @@ export class OutputLifecycle {
 
         const window = new BrowserWindow(options)
         window.setSkipTaskbar(true)
+        // creation size is clamped to the display's work area, which would squeeze the picture; setBounds afterwards is not
+        const exact = { x: 0, y: 0, width: options.width!, height: options.height! }
+        window.setBounds(exact)
+        for (const delay of [10, 80]) setTimeout(() => !window.isDestroyed() && output.captureWindow === window && window.setBounds(exact), delay)
         this.attachOsrCapture(window, id)
         this.enableMediaLayers(window)
         loadWindowContent(window, "output")
@@ -663,7 +669,7 @@ export class OutputLifecycle {
 
     // a presenting window needs frames at its display's refresh rate
     static presentFps(id: string): number {
-        if (!OutputPresenter.isPresenting(id)) return 0
+        if (!OutputPresenter.isPresenting(id) && !Engine.active(id)) return 0
         const bounds = OutputHelper.getOutput(id)?.intendedBounds
         try {
             const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()
@@ -813,7 +819,7 @@ export class OutputLifecycle {
         const output = OutputHelper.getOutput(id)
         const win = OutputHelper.renderWindow(output)
         if (!win) return
-        const videoUnder = this.videoLayerRunning.has(id) || MediaLayers.showsMedia(id) || !!(output as any)?.transparent
+        const videoUnder = this.videoLayerRunning.has(id) || MediaLayers.showsMedia(id) || Engine.showsMedia(id) || !!(output as any)?.transparent
         win.setBackgroundColor(videoUnder ? "#00000000" : "#000000")
     }
 
@@ -1351,6 +1357,7 @@ export class OutputLifecycle {
             const width = info.codedSize.width
             const height = info.codedSize.height
             const handle = this.getTextureHandle(info)
+            if (Engine.active(id)) return Engine.text(id, { release: () => releaseTex(tex) }, handle, width, height)
             const requestedFormat = CaptureHelper.Transmitter.getReadbackFormat(id, { width, height })
 
             // an output showing another page keeps its own page current but never reads it
@@ -1546,6 +1553,7 @@ export class OutputLifecycle {
     }
 
     static async removeOutput(id: string, reopen: Output | null = null) {
+        Engine.stop(id)
         this.clearPendingCaptureStart(id)
 
         // followers move at once; the remaining class shrinks to its new largest size

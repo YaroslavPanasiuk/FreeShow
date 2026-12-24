@@ -1,0 +1,173 @@
+import type { Rectangle } from "electron"
+import { app, screen } from "electron"
+import { spawn } from "node:child_process"
+import net from "node:net"
+import path from "node:path"
+import { OUTPUT } from "../../../types/Channels"
+import { wait } from "../../utils/helpers"
+import { OutputHelper } from "../OutputHelper"
+import { EngineLink } from "./EngineLink"
+import { OutputLifecycle } from "./OutputLifecycle"
+
+// Prototype, off unless FS_ENGINE holds the path of the native output engine (Windows only).
+// The engine plays the background video and shows the output's screen; the output's capture surface draws the rest.
+
+const PROGRAM = process.platform === "win32" ? process.env.FS_ENGINE || "" : ""
+const ALONE_SECONDS = 120 // without FreeShow the picture stays this long
+const PAUSE_MS = 500
+const VENDORS: { [id: number]: string } = { 0x10de: "nvidia", 0x8086: "intel", 0x1002: "amd" }
+
+type Layer = { path: string; mediaStyle?: any; startAt?: number }
+type Running = { id: string; link: EngineLink; video: string | null }
+
+export class Engine {
+    private static running: Running | null = null
+    private static gaveUp = false
+    private static hooked = false
+    private static requests = new Map<string, number>() // by output; a later start or stop replaces an earlier start
+    private static stoppedAt = 0
+    private static textSize = ""
+
+    static active(outputId: string) {
+        return this.running?.id === outputId
+    }
+
+    static showsMedia(outputId: string) {
+        return this.active(outputId) && !!this.running?.video
+    }
+
+    /** the output is on screen; only an output filling a whole screen is taken over, and only one */
+    static start(outputId: string, bounds: Rectangle) {
+        if (!PROGRAM || this.running || this.gaveUp) return
+        this.hook()
+        const request = this.newRequest(outputId)
+        // the last engine may still be closing its window and pipe
+        void Promise.all([this.findGpu(), wait(this.stoppedAt + PAUSE_MS - Date.now())]).then(() => {
+            if (request === this.requests.get(outputId)) this.begin(outputId, bounds)
+        })
+    }
+
+    private static newRequest(outputId: string) {
+        const n = (this.requests.get(outputId) || 0) + 1
+        this.requests.set(outputId, n)
+        return n
+    }
+
+    private static begin(outputId: string, bounds: Rectangle) {
+        const output = OutputHelper.getOutput(outputId)
+        if (this.running || !output?.window || output.window.isDestroyed() || !output.window.isVisible()) return
+        if (output.invisible || output.transparent || output.captureWindow || !OutputLifecycle.mediaLayersAvailable()) return
+        const display = screen.getAllDisplays().find((d) => d.bounds.x === bounds.x && d.bounds.y === bounds.y && d.bounds.width === bounds.width && d.bounds.height === bounds.height)
+        if (!display) return
+
+        const area = screen.dipToScreenRect(null, display.bounds)
+        const at = `${Math.round(area.x + area.width / 2)},${Math.round(area.y + area.height / 2)}`
+        const pipe = `freeshow-engine-${outputId}`
+        const link: EngineLink = new EngineLink(
+            {
+                connect: () => net.connect(`\\\\.\\pipe\\${pipe}`),
+                launch: () => {
+                    try {
+                        const p = spawn(PROGRAM, ["--at", at, "--pipe", pipe, "--gpu", this.gpu, "--max-seconds", process.env.FS_ENGINE_MAX_SECONDS || "0", "--alone-seconds", String(ALONE_SECONDS)], { stdio: ["ignore", "ignore", "pipe"] })
+                        p.stderr?.on("data", (d) => this.log(String(d).trim()))
+                        p.on("exit", (code) => link.exited(code))
+                        p.on("error", (err) => {
+                            this.log(err.message)
+                            link.exited(null)
+                        })
+                        return true
+                    } catch (err) {
+                        this.log(String(err))
+                        return false
+                    }
+                }
+            },
+            {
+                connected: () => OutputLifecycle.requestRepaint(outputId),
+                // the page waits for this before it lets the last background go
+                playing: () => this.tick(outputId),
+                failed: (reason) => {
+                    this.log(`not used any more: ${reason}`)
+                    this.gaveUp = true
+                    this.leave(outputId)
+                },
+                log: (text) => this.log(text)
+            }
+        )
+        this.running = { id: outputId, link, video: null }
+        this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
+        // this page draws everything but the video; the window behind the engine stops drawing
+        OutputLifecycle.createCaptureSurface(outputId)
+    }
+
+    /** layers are bottom to top; the prototype shows the newest one at full opacity */
+    static scene(outputId: string, layers: Layer[], fill: number[]) {
+        const run = this.running
+        if (!run || run.id !== outputId) return
+        const top = layers[layers.length - 1]
+        const style = top?.mediaStyle || {}
+        if (style.filter || style.flipped || style.flippedY || (style.speed && Number(style.speed) !== 1) || top?.startAt) this.log(`shown without its settings: ${path.basename(top.path)}`)
+        const video = top?.path || null
+        const same = video === run.video
+        run.video = video
+        run.link.setScene(video, fill)
+        OutputLifecycle.updateRenderBackground(outputId)
+        // already on screen, so there will be no "playing"
+        if (same && video) this.tick(outputId)
+    }
+
+    static text(outputId: string, texture: { release: () => void }, handle: Buffer | null, width: number, height: number) {
+        if (!this.active(outputId) || !handle) return texture.release()
+        const size = `${width}x${height}`
+        if (size !== this.textSize) this.log(`text picture ${size}`)
+        this.textSize = size
+        this.running!.link.sendText(texture, handle.readBigUInt64LE().toString(16), width, height)
+    }
+
+    /** back to the normal output window, for example because the output is hidden or captured */
+    static stop(outputId: string) {
+        if (!PROGRAM) return
+        this.newRequest(outputId)
+        if (!this.active(outputId)) return
+        this.running!.link.stop()
+        this.leave(outputId)
+    }
+
+    /** maybe to another screen */
+    static moved(outputId: string, bounds: Rectangle) {
+        if (!this.active(outputId)) return
+        this.stop(outputId)
+        this.start(outputId, bounds)
+    }
+
+    private static leave(outputId: string) {
+        if (!this.active(outputId)) return
+        this.running = null
+        this.stoppedAt = Date.now()
+        OutputLifecycle.destroyCaptureSurface(outputId)
+    }
+
+    // only to the page that draws the text: the window behind has no media layers
+    private static tick(outputId: string) {
+        const page = OutputHelper.getOutput(outputId)?.captureWindow
+        if (page && !page.isDestroyed()) page.webContents.send(OUTPUT, { channel: "MEDIA_TICK", data: { outputId } })
+    }
+
+    // a text picture can only be handed over on the card FreeShow draws on
+    private static gpu = "auto"
+    private static hook() {
+        if (this.hooked) return
+        this.hooked = true
+        app.on("will-quit", () => this.running?.link.stop())
+    }
+    private static async findGpu() {
+        if (this.gpu !== "auto") return
+        const info: any = await app.getGPUInfo("complete").catch(() => null)
+        const used = info?.gpuDevice?.find((g: any) => g.active)
+        this.gpu = VENDORS[used?.vendorId] || "auto"
+    }
+
+    private static log(text: string) {
+        console.info(`[ENGINE] ${text}`)
+    }
+}

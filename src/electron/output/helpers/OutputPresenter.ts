@@ -3,6 +3,7 @@ import { SenderCapture } from "../../capture/SenderCapture"
 import { OUTPUT } from "../../../types/Channels"
 import { NdiSender } from "../../ndi/NdiSender"
 import { OutputHelper } from "../OutputHelper"
+import { Engine } from "./Engine"
 import { SharedFrames } from "./SharedFrames"
 
 // Draws frames rendered elsewhere into an output's window, delivered by the capture worker over shared memory.
@@ -33,6 +34,8 @@ export class OutputPresenter {
 
     // the window stops rendering content and draws the capture instead
     static start(id: string, window: BrowserWindow) {
+        // the engine shows the output; this window keeps drawing by itself, ready to be seen again
+        if (Engine.active(id)) return
         this.hook()
         if (this.presenting.has(id)) return
         this.presenting.add(id)

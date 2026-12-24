@@ -6,6 +6,7 @@ import type { Message } from "../../../types/Socket"
 import { SenderCapture } from "../../capture/SenderCapture"
 import { SenderThread } from "../../capture/SenderThread"
 import { OutputHelper } from "../OutputHelper"
+import { Engine } from "./Engine"
 import { OutputLifecycle } from "./OutputLifecycle"
 import { RenderGroups } from "./RenderGroups"
 import { SharedFrames } from "./SharedFrames"
@@ -26,6 +27,7 @@ export class MediaLayers {
 
     /** layers are bottom to top */
     static update(outputId: string, layers: Layer[], fill: number[]) {
+        if (Engine.active(outputId)) return Engine.scene(outputId, layers, fill)
         this.hook()
         if (STATS) console.info(`[MEDIA] ${outputId} shows ${layers.map((l) => `${path.basename(l.path)}@${l.alpha}`).join(", ") || "no media layer"}`)
         const size = OutputHelper.getOutput(outputId)?.intendedBounds

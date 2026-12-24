@@ -1,0 +1,183 @@
+import type { Duplex } from "node:stream"
+
+// Talks to the native output engine over its named pipe. No Electron in here, so it can be tested on its own.
+
+export interface EngineIO {
+    /** opens the pipe; emits "connect", or "error" when no engine is listening */
+    connect(): Duplex
+    /** starts the program; false when it could not be started */
+    launch(): boolean
+}
+export interface EngineEvents {
+    /** a new connection: the engine knows the scene but has no text yet */
+    connected(): void
+    /** the first frame of this video is on screen */
+    playing(path: string): void
+    /** the engine cannot be used; called once, nothing is sent afterwards */
+    failed(reason: string): void
+    log(text: string): void
+}
+export interface EngineTexture {
+    release(): void
+}
+
+const RETRY_MS = 100
+const ANSWER_WITHIN_MS = 5000
+const RELEASE_AFTER_MS = 1000
+const MAX_IN_FLIGHT = 2
+// one crash is repaired, the second within a minute is not
+const STARTS_ALLOWED = 2
+const STARTS_WINDOW_MS = 60_000
+
+export class EngineLink {
+    private socket: Duplex | null = null
+    private scene = ""
+    private seq = 0
+    private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
+    private waiting: { texture: EngineTexture; handle: string; width: number; height: number } | null = null
+    private starts: number[] = []
+    private retry: NodeJS.Timeout | null = null
+    private stopped = false
+    private running = false // a program this link started
+    private lostAt = Infinity // since when there is no connection
+
+    constructor(
+        private io: EngineIO,
+        private events: EngineEvents
+    ) {
+        this.connect()
+    }
+
+    setScene(video: string | null, fill: number[]) {
+        const scene = JSON.stringify({ type: "scene", video: video ? { path: video, startAt: 0 } : null, fill })
+        if (scene === this.scene) return
+        this.scene = scene
+        this.write(scene)
+    }
+
+    /** takes over the texture and releases it exactly once */
+    sendText(texture: EngineTexture, handle: string, width: number, height: number) {
+        if (!this.socket) return texture.release()
+        if (this.held.size >= MAX_IN_FLIGHT) {
+            // only the newest picture matters
+            this.waiting?.texture.release()
+            this.waiting = { texture, handle, width, height }
+            return
+        }
+        const seq = ++this.seq
+        this.held.set(seq, { texture, timer: setTimeout(() => this.release(seq), RELEASE_AFTER_MS) })
+        this.write(JSON.stringify({ type: "text", seq, handle, width, height }))
+    }
+
+    /** ends the engine too */
+    stop() {
+        if (this.stopped) return
+        this.write(JSON.stringify({ type: "quit" }))
+        this.end()
+    }
+
+    private end() {
+        this.stopped = true
+        if (this.retry) clearTimeout(this.retry)
+        const socket = this.socket
+        this.dropConnection()
+        socket?.end()
+    }
+
+    private fail(reason: string) {
+        if (this.stopped) return
+        this.write(JSON.stringify({ type: "quit" }))
+        this.end()
+        this.events.failed(reason)
+    }
+
+    private write(line: string) {
+        this.socket?.write(line + "\n")
+    }
+
+    private connect() {
+        if (this.stopped) return
+        const socket = this.io.connect()
+        let rest = ""
+        let closed = false
+        socket.on("connect", () => {
+            if (this.stopped) {
+                socket.destroy()
+                return
+            }
+            this.socket = socket
+            this.lostAt = Infinity
+            this.write(JSON.stringify({ type: "hello", v: 1 }))
+            if (this.scene) this.write(this.scene)
+            this.events.connected()
+        })
+        socket.on("data", (data: Buffer | string) => {
+            const lines = (rest + data.toString()).split("\n")
+            rest = lines.pop() || ""
+            for (const line of lines) this.receive(line)
+        })
+        const lost = () => {
+            if (closed) return
+            closed = true
+            if (this.socket === socket) this.dropConnection()
+            if (this.stopped) return
+            if (this.lostAt === Infinity) this.lostAt = Date.now()
+            if (!this.running && !this.launch()) return
+            if (Date.now() - this.lostAt > ANSWER_WITHIN_MS) return this.fail("it does not answer")
+            this.retry = setTimeout(() => this.connect(), RETRY_MS)
+        }
+        socket.on("error", lost)
+        socket.on("close", lost)
+    }
+
+    private launch(): boolean {
+        const now = Date.now()
+        this.starts = this.starts.filter((t) => now - t < STARTS_WINDOW_MS)
+        if (this.starts.length >= STARTS_ALLOWED) return this.fail("it stopped twice within a minute"), false
+        this.starts.push(now)
+        this.lostAt = now
+        this.running = true
+        if (!this.io.launch()) return this.fail("it could not be started"), false
+        return true
+    }
+
+    /** the program this link started has ended */
+    exited(code: number | null) {
+        this.running = false
+        this.events.log(`engine ended with ${code}`)
+    }
+
+    private receive(line: string) {
+        let msg: any
+        try {
+            msg = JSON.parse(line)
+        } catch {
+            return
+        }
+        if (msg.type === "textDone") {
+            this.release(msg.seq)
+            if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card")
+            else if (msg.error) this.events.log(`text refused: ${msg.error}`)
+        } else if (msg.type === "playing") this.events.playing(msg.path)
+        else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
+        else if (msg.type === "error") this.events.log(`${msg.what}: ${msg.message}`)
+    }
+
+    private release(seq: number) {
+        const h = this.held.get(seq)
+        if (!h) return
+        this.held.delete(seq)
+        clearTimeout(h.timer)
+        h.texture.release()
+        const next = this.waiting
+        this.waiting = null
+        if (next) this.sendText(next.texture, next.handle, next.width, next.height)
+    }
+
+    private dropConnection() {
+        this.socket = null
+        this.waiting?.texture.release()
+        this.waiting = null
+        for (const seq of [...this.held.keys()]) this.release(seq)
+    }
+}

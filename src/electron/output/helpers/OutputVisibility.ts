@@ -4,6 +4,7 @@ import { isMac, mainWindow, toApp } from "../.."
 import { MAIN, OUTPUT } from "../../../types/Channels"
 import type { Output } from "../../../types/Output"
 import { OutputHelper } from "../OutputHelper"
+import { Engine } from "./Engine"
 import { setOutputAlwaysOnTop } from "./OutputAlwaysOnTop"
 import { OutputBounds } from "./OutputBounds"
 
@@ -42,6 +43,7 @@ export class OutputVisibility {
         }
 
         if (output.invisible) {
+            Engine.stop(output.id)
             OutputHelper.setOutput(output.id, { ...OutputHelper.getOutput(output.id), invisible: true })
             if (window.isVisible()) this.hideWindow(window)
             // capture-only: render at the configured resolution (DPI-corrected)
@@ -63,8 +65,10 @@ export class OutputVisibility {
             this.showWindow(window, output.alwaysOnTop !== false)
 
             OutputHelper.Bounds.updateBounds({ id: output.id, bounds })
+            Engine.start(output.id, bounds)
             return true
         } else {
+            Engine.stop(output.id)
             this.hideWindow(window, output)
             // returning to capture-only: render at the configured resolution (DPI-corrected)
             OutputBounds.updateBounds({ id: output.id, bounds: output.bounds })
