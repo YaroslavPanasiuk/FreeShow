@@ -23,11 +23,12 @@ const MAX_SCREENS = 4 // as many as the engine takes
 // without a preview only a last picture is needed, for the moment when the engine ends unexpectedly
 const LAST_PICTURE = { width: 640, every: 500 }
 const PREVIEW_EVERY_MS = 30
+const SCENE_WITHIN_MS = 500 // its videos come right after a page is complete
 const ALIVE_EVERY_MS = 500 // as an output window does (sharedFrames.ts)
 
 type Layer = VideoLayer & { alpha: number }
 /** size: in real pixels; files: the videos it shows; shown: the engine has its complete picture on screen; told: when its window last got a picture */
-type Entry = { id: string; display: Display; size: { width: number; height: number }; files: string[]; shown: boolean; told: number; textSize: string }
+type Entry = { id: string; display: Display; size: { width: number; height: number }; files: string[]; shown: boolean; told: number; sceneKnown: boolean; textSize: string }
 
 export class Engine {
     private static outputs = new Map<string, Entry>()
@@ -176,7 +177,7 @@ export class Engine {
         OutputLifecycle.handover.end(outputId)
         OutputLifecycle.destroyCaptureSurface(outputId)
         if (!this.outputs.size) this.askPictures(this.pictures.width)
-        this.outputs.set(outputId, { id: outputId, display, size: { width: Math.round(area.width), height: Math.round(area.height) }, files: [], shown: false, told: 0, textSize: "" })
+        this.outputs.set(outputId, { id: outputId, display, size: { width: Math.round(area.width), height: Math.round(area.height) }, files: [], shown: false, told: 0, sceneKnown: false, textSize: "" })
         this.host.add({ id: outputId, at: [Math.round(area.x + area.width / 2), Math.round(area.y + area.height / 2)] })
         this.alive ??= setInterval(() => [...this.outputs.values()].some((o) => o.shown) && this.pictures.alive(), ALIVE_EVERY_MS)
         // this page draws everything but the video; the window behind the engine goes on by itself
@@ -238,6 +239,7 @@ export class Engine {
             const moved = style.fitPosition && style.fitPosition !== "center"
             if (style.filter || style.flipped || style.flippedY || moved || style.fit === "blur" || (style.speed && Number(style.speed) !== 1)) logEngine(`shown without its settings: ${path.basename(file)}`)
         }
+        entry.sceneKnown = true
         entry.files = layers.map((l) => l.path)
         this.pictures.setVideos(outputId, entry.files)
         const numbered = this.videos.layers(outputId, layers)
@@ -263,6 +265,15 @@ export class Engine {
         if (size !== entry.textSize) logEngine(`text picture of ${outputId}: ${size}`)
         entry.textSize = size
         this.host.link.sendText(outputId, texture, handle.readBigUInt64LE().toString(16), width, height)
+    }
+
+    /** the page that draws the text is complete; without a background video it says nothing about one, and the engine waits for a word */
+    static pageLoaded(outputId: string) {
+        const entry = this.outputs.get(outputId)
+        if (!entry || entry.sceneKnown) return
+        setTimeout(() => {
+            if (this.outputs.get(outputId) === entry && !entry.sceneKnown) this.scene(outputId, [], [0, 0, 0], 0)
+        }, SCENE_WITHIN_MS)
     }
 
     /** back to the normal output window; staysVisible: the engine leaves only when that window has a picture; closing: nobody needs its page any more */

@@ -221,6 +221,7 @@ export class OutputLifecycle {
         if (data?.loaded) this.loadedPages.add(sender)
         const output = data?.id ? OutputHelper.getOutput(data.id) : null
         if (!output || OutputHelper.renderWindow(output)?.webContents !== sender) return
+        if (data.loaded) Engine.pageLoaded(data.id)
         const settled = RenderGroups.isBusy(data.id) && !data.busy
         RenderGroups.setPageState(data.id, !!data.busy, data.dom || "", data.seq || 0)
         // ensure the settled post-animation frame is painted on offscreen renderers even if the
