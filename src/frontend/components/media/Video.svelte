@@ -133,6 +133,14 @@
             canvas.width = frame.width
             canvas.height = frame.height
         }
+        if (frame.nv12) {
+            // coded as in JPEG files, and otherwise in the colours of the page
+            const colorSpace = { matrix: "smpte170m", primaries: "bt709", transfer: "iec61966-2-1", fullRange: true }
+            const picture = new (window as any).VideoFrame(frame.data, { format: "NV12", codedWidth: frame.width, codedHeight: frame.height, timestamp: 0, colorSpace })
+            canvas.getContext("2d")?.drawImage(picture, 0, 0)
+            picture.close()
+            return
+        }
         canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(frame.data), frame.width, frame.height), 0, 0)
     }
 

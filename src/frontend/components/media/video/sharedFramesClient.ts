@@ -96,7 +96,7 @@ export class SharedFramesClient {
             file.from = linkId
             file.heard = Date.now()
             for (const s of [...file.subscribers]) {
-                s.onFrame({ width: message.width, height: message.height, data: message.data })
+                s.onFrame({ width: message.width, height: message.height, data: message.data, nv12: message.nv12 })
                 this.setMode(s, "shared")
             }
         } else if (message?.type === "alive" && file?.from === linkId) file.heard = Date.now()

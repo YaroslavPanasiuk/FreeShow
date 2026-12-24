@@ -11,6 +11,8 @@ export interface EngineIO {
 export interface EngineEvents {
     /** a new connection: the engine knows the scene but has no text yet */
     connected(): void
+    /** the connection broke; a new one or "failed" follows */
+    lost(): void
     /** the first frame of this video is on screen */
     playing(path: string): void
     /** the engine cannot be used; called once, nothing is sent afterwards */
@@ -32,6 +34,7 @@ const STARTS_WINDOW_MS = 60_000
 export class EngineLink {
     private socket: Duplex | null = null
     private scene = ""
+    private pictures = 0
     private seq = 0
     private held = new Map<number, { texture: EngineTexture; timer: NodeJS.Timeout }>()
     private waiting: { texture: EngineTexture; handle: string; width: number; height: number } | null = null
@@ -53,6 +56,13 @@ export class EngineLink {
         if (scene === this.scene) return
         this.scene = scene
         this.write(scene)
+    }
+
+    /** small copies of the video, this wide; 0 for none */
+    setPictures(width: number) {
+        if (width === this.pictures) return
+        this.pictures = width
+        this.write(JSON.stringify({ type: "pictures", width }))
     }
 
     /** takes over the texture and releases it exactly once */
@@ -109,6 +119,7 @@ export class EngineLink {
             this.lostAt = Infinity
             this.write(JSON.stringify({ type: "hello", v: 1 }))
             if (this.scene) this.write(this.scene)
+            if (this.pictures) this.write(JSON.stringify({ type: "pictures", width: this.pictures }))
             this.events.connected()
         })
         socket.on("data", (data: Buffer | string) => {
@@ -119,8 +130,10 @@ export class EngineLink {
         const lost = () => {
             if (closed) return
             closed = true
-            if (this.socket === socket) this.dropConnection()
+            const wasConnected = this.socket === socket
+            if (wasConnected) this.dropConnection()
             if (this.stopped) return
+            if (wasConnected) this.events.lost()
             if (this.lostAt === Infinity) this.lostAt = Date.now()
             if (!this.running && !this.launch()) return
             if (Date.now() - this.lostAt > ANSWER_WITHIN_MS) return this.fail("it does not answer")

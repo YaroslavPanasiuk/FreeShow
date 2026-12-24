@@ -4,7 +4,8 @@
 /** preview or stage display -> output window */
 export type SharedFrameRequest = { type: "want"; path: string; width: number } | { type: "stop"; path: string } | { type: "ack"; path: string }
 
-export type SharedFrame = { width: number; height: number; data: ArrayBuffer }
+// RGBA, or NV12 from the native engine: brightness, then colour at half the size, coded as in JPEG files
+export type SharedFrame = { width: number; height: number; data: ArrayBuffer; nv12?: boolean }
 /** output window -> preview or stage display; "alive" keeps a still picture (paused video) from counting as lost */
 export type SharedFrameReply = ({ type: "frame"; path: string } & SharedFrame) | { type: "alive"; path: string }
 

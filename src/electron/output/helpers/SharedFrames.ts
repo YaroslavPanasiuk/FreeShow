@@ -1,5 +1,7 @@
 import { MessageChannelMain, type BrowserWindow, type WebContents } from "electron"
 import { OutputHelper } from "../OutputHelper"
+import { Engine } from "./Engine"
+import type { EnginePictures } from "./EnginePictures"
 import { MediaLayers } from "./MediaLayers"
 import { OutputPresenter } from "./OutputPresenter"
 
@@ -39,16 +41,19 @@ export class SharedFrames {
     private static sync(page: WebContents, outputId: string, renew: boolean) {
         if (page.isDestroyed()) return
         const prefix = `${page.id}|${outputId}|`
+        const engine = this.enabled ? Engine.picturesOf(outputId) : null
+        const engineLink = prefix + "engine"
+        if (engine && (renew || !this.links.has(engineLink))) this.linkEngine(engineLink, page, outputId, engine)
         const players = new Map(
-            this.getPlayers(outputId)
+            (engine ? [] : this.getPlayers(outputId))
                 .filter((p) => p.window.webContents !== page)
                 .map((p) => [prefix + p.window.webContents.id, p])
         )
         // new ones first: without any the page plays the file itself
         for (const [linkId, player] of players) if (renew || !this.links.has(linkId)) this.link(linkId, page, outputId, player)
-        for (const [linkId, end] of [...this.links]) if (linkId.startsWith(prefix) && !players.has(linkId)) end()
+        for (const [linkId, end] of [...this.links]) if (linkId.startsWith(prefix) && !players.has(linkId) && !(engine && linkId === engineLink)) end()
         // answered without a port: the page plays the file itself
-        if (!players.size) page.postMessage(CHANNEL, { outputId, role: "receiver" })
+        if (!players.size && !engine) page.postMessage(CHANNEL, { outputId, role: "receiver" })
     }
 
     private static link(linkId: string, page: WebContents, outputId: string, player: Player) {
@@ -71,6 +76,22 @@ export class SharedFrames {
         window.on("hide", end)
         window.on("closed", end)
         this.links.set(linkId, end)
+    }
+
+    /** the native engine shows the output: its pictures come through this process */
+    private static linkEngine(linkId: string, page: WebContents, outputId: string, pictures: EnginePictures) {
+        this.links.get(linkId)?.()
+        const { port1, port2 } = new MessageChannelMain()
+        const receive = pictures.add(linkId, (message) => port1.postMessage(message))
+        port1.on("message", (e) => receive(e.data))
+        port1.start()
+        page.postMessage(CHANNEL, { linkId, outputId, role: "receiver" }, [port2])
+        this.links.set(linkId, () => {
+            this.links.delete(linkId)
+            pictures.remove(linkId)
+            port1.close()
+            if (!page.isDestroyed()) page.postMessage(CHANNEL, { linkId, outputId, role: "receiver" })
+        })
     }
 
     /** newest last */

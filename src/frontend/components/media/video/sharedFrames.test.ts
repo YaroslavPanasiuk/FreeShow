@@ -54,6 +54,15 @@ describe("SharedFramesClient (preview)", () => {
         return { client, request, modes, frames, stop }
     }
 
+    it("passes on how the engine's pictures are to be read", () => {
+        const { client, frames } = setup()
+        const port = fakePort()
+        client.setPort("out", "engine", port)
+        port.receive({ ...frame("a.mp4"), nv12: true })
+        port.receive(frame("a.mp4"))
+        expect(frames.map((f) => f.nv12)).toEqual([true, undefined])
+    })
+
     it("asks for a link, then for the file, and shows the pictures", () => {
         const { client, request, modes, frames } = setup()
         expect(request).toHaveBeenCalledWith("out")

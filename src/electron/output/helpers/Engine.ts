@@ -7,7 +7,9 @@ import { OUTPUT } from "../../../types/Channels"
 import { wait } from "../../utils/helpers"
 import { OutputHelper } from "../OutputHelper"
 import { EngineLink } from "./EngineLink"
+import { EnginePictures, pictureReader } from "./EnginePictures"
 import { OutputLifecycle } from "./OutputLifecycle"
+import { SharedFrames } from "./SharedFrames"
 
 // Prototype, off unless FS_ENGINE holds the path of the native output engine (Windows only).
 // The engine plays the background video and shows the output's screen; the output's capture surface draws the rest.
@@ -18,7 +20,7 @@ const PAUSE_MS = 500
 const VENDORS: { [id: number]: string } = { 0x10de: "nvidia", 0x8086: "intel", 0x1002: "amd" }
 
 type Layer = { path: string; mediaStyle?: any; startAt?: number }
-type Running = { id: string; link: EngineLink; video: string | null; display: Display }
+type Running = { id: string; link: EngineLink; video: string | null; display: Display; pictures: EnginePictures; connected: boolean; pictureSocket: net.Socket | null }
 
 export class Engine {
     private static running: Running | null = null
@@ -88,7 +90,11 @@ export class Engine {
                 }
             },
             {
-                connected: () => OutputLifecycle.requestRepaint(outputId),
+                connected: () => {
+                    this.connected(run, pipe)
+                    OutputLifecycle.requestRepaint(outputId)
+                },
+                lost: () => this.lost(run),
                 // the page waits for this before it lets the last background go
                 playing: () => this.tick(outputId),
                 failed: (reason) => {
@@ -99,10 +105,39 @@ export class Engine {
                 log: (text) => this.log(text)
             }
         )
-        this.running = { id: outputId, link, video: null, display }
+        const run: Running = { id: outputId, link, video: null, display, pictures: new EnginePictures((width) => link.setPictures(width)), connected: false, pictureSocket: null }
+        this.running = run
         this.log(`output ${outputId} is shown by the engine on ${this.gpu}`)
         // this page draws everything but the video; the window behind the engine goes on by itself
         OutputLifecycle.createCaptureSurface(outputId)
+    }
+
+    private static connected(run: Running, pipe: string) {
+        run.connected = true
+        const socket = net.connect(`\\\\.\\pipe\\${pipe}-pictures`)
+        run.pictureSocket = socket
+        socket.on(
+            "data",
+            pictureReader(
+                (picture) => run.pictures.show(picture),
+                () => socket.destroy(new Error("not a picture"))
+            )
+        )
+        // without them the pages play the file themselves
+        socket.on("error", (err) => this.log(`no small pictures: ${err.message}`))
+        SharedFrames.refresh(run.id)
+    }
+
+    private static lost(run: Running) {
+        run.connected = false
+        run.pictureSocket?.destroy()
+        run.pictureSocket = null
+        if (this.running === run) SharedFrames.refresh(run.id)
+    }
+
+    /** where the preview and stage displays get their pictures while the engine shows the output */
+    static picturesOf(outputId: string): EnginePictures | null {
+        return this.active(outputId) && this.running!.connected ? this.running!.pictures : null
     }
 
     /** layers are bottom to top; the prototype shows the newest one at full opacity */
@@ -147,7 +182,10 @@ export class Engine {
 
     private static leave(outputId: string) {
         if (!this.active(outputId)) return
+        const run = this.running!
         this.running = null
+        this.lost(run)
+        SharedFrames.refresh(outputId)
         this.stoppedAt = Date.now()
         OutputLifecycle.destroyCaptureSurface(outputId)
     }

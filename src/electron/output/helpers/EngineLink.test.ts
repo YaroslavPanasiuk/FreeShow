@@ -6,7 +6,7 @@ import { EngineLink } from "./EngineLink"
 function setup({ alreadyRunning = false, starts = true, answers = true } = {}) {
     const sent: any[] = []
     const log: string[] = []
-    const events = { connected: vi.fn(), playing: vi.fn(), failed: vi.fn(), log: (t: string) => log.push(t) }
+    const events = { connected: vi.fn(), lost: vi.fn(), playing: vi.fn(), failed: vi.fn(), log: (t: string) => log.push(t) }
     let up = alreadyRunning
     let socket: any = null
     const io = {
@@ -84,6 +84,27 @@ describe("EngineLink", () => {
         expect(t.types()).toEqual(["hello", "scene", "hello", "scene"])
         expect(t.events.connected).toHaveBeenCalledTimes(2)
         expect(t.events.failed).not.toHaveBeenCalled()
+    })
+
+    it("asks for small pictures, again after a crash, and tells when the engine is lost", async () => {
+        const t = setup()
+        t.link.setPictures(640)
+        await wait(150)
+        expect(t.sent).toEqual([
+            { type: "hello", v: 1 },
+            { type: "pictures", width: 640 }
+        ])
+        t.link.setPictures(640)
+        expect(t.sent.length).toBe(2)
+        expect(t.events.lost).not.toHaveBeenCalled()
+        t.crash()
+        expect(t.events.lost).toHaveBeenCalledTimes(1)
+        await wait(250)
+        expect(t.types()).toEqual(["hello", "pictures", "hello", "pictures"])
+        t.link.setPictures(0)
+        expect(t.sent[4]).toEqual({ type: "pictures", width: 0 })
+        t.link.stop()
+        expect(t.events.lost).toHaveBeenCalledTimes(1)
     })
 
     it("gives up after the second crash within a minute, once", async () => {
