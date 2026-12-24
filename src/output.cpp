@@ -66,7 +66,7 @@ bool findDisplay(const std::wstring& name, RECT& area, double& refreshHz) {
     return true;
 }
 
-std::unique_ptr<Output> Output::open(Device& device, const std::wstring& display, std::string& error) {
+std::unique_ptr<Output> Output::open(Device& device, const std::wstring& display, bool visible, std::string& error) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW c{};
     c.lpfnWndProc = onMessage;
@@ -74,7 +74,11 @@ std::unique_ptr<Output> Output::open(Device& device, const std::wstring& display
     c.lpszClassName = L"FreeShowEngineOutput";
     RegisterClassW(&c);
     std::unique_ptr<Output> o(new Output(device, display));
-    if (!o->show(error)) return nullptr;
+    o->revealed = visible;
+    if (!findDisplay(display, o->area, o->counters.refreshHz)) return error = "screen not found: " + utf8(display), nullptr;
+    o->counters.width = o->area.right - o->area.left;
+    o->counters.height = o->area.bottom - o->area.top;
+    if (visible && !o->show(error)) return nullptr;
     return o;
 }
 
@@ -106,7 +110,6 @@ bool Output::show(std::string& error) {
     factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
     chain->SetMaximumFrameLatency(1);
     ready = chain->GetFrameLatencyWaitableObject();
-    ShowWindow(window, SW_SHOWNOACTIVATE);
     baseRefresh = 0;
     return true;
 }
@@ -122,6 +125,7 @@ void Output::hide() {
     }
     if (window) DestroyWindow(window);
     window = nullptr;
+    onScreen = false;
 }
 
 bool Output::screenChanged() const {
@@ -174,6 +178,7 @@ void Output::run(const Draw& drawFrame) {
     bool measuring = false;
     ComPtr<ID3D11RenderTargetView> view;
     int64_t checked = now();
+    bool first = !window;
 
     for (bool go = true; go;) {
         MSG msg;
@@ -188,12 +193,14 @@ void Output::run(const Draw& drawFrame) {
                 hide();
             }
             std::string ignored;
-            if (!window) show(ignored); // the screen may be back
+            if (!window && revealed) show(ignored); // the screen may be back
         }
         if (!window) {
-            Sleep(20);
+            Sleep(5);
             // nobody sees it, but the owner still has to notice when to stop
             go = go && drawFrame(lastRefresh, lastRefresh / counters.refreshHz, nullptr, 0, 0);
+            std::string ignored;
+            if (first && revealed) first = false, show(ignored);
             continue;
         }
         int64_t mark = now();
@@ -243,6 +250,11 @@ void Output::run(const Draw& drawFrame) {
         const HRESULT hr = chain->Present(1, 0);
         step(counters.presentMs);
         if (FAILED(hr)) hide(); // tried again within a second
+        else if (!onScreen) {
+            // only now, so the window never appears without its picture
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            onScreen = true;
+        }
         counters.refreshes++;
     }
     SetThreadExecutionState(ES_CONTINUOUS);

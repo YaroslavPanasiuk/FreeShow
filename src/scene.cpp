@@ -38,8 +38,8 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
             return t;
         }
         if (type == "pictures") {
-            PicturesMsg p{j.at("width").get<int>()};
-            if (p.width < 0) return error = "width is negative", std::nullopt;
+            PicturesMsg p{j.at("width").get<int>(), j.value("every", 30)};
+            if (p.width < 0 || p.every < 0) return error = "a negative number", std::nullopt;
             return p;
         }
         return error = "unknown message type: " + type, std::nullopt;
@@ -53,6 +53,8 @@ std::string helloText(const std::string& gpu, uint64_t luid) {
     std::snprintf(hex, sizeof hex, "%llx", (unsigned long long)luid);
     return write({{"type", "hello"}, {"v", 1}, {"gpu", gpu}, {"luid", hex}});
 }
+
+std::string shownText() { return write({{"type", "shown"}}); }
 
 std::string playingText(const std::string& path) { return write({{"type", "playing"}, {"path", path}}); }
 

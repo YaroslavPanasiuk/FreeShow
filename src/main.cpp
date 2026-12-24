@@ -46,7 +46,7 @@ int wmain(int argc, wchar_t** argv) {
         pictureLink = Link::open(options["pipe"] + "-pictures", "", error);
         if (!pictureLink) return stop(3);
     }
-    auto output = Output::open(*device, wide(options["display"]), error);
+    auto output = Output::open(*device, wide(options["display"]), !link, error);
     if (!output) return stop(4);
 
     FILE* log = nullptr;
@@ -60,6 +60,10 @@ int wmain(int argc, wchar_t** argv) {
     if (options.count("file")) player.show(options["file"]);
     const int always = std::atoi(options["pictures"].c_str());
     int asked = 0;
+    double every = Pictures::EVERY;
+    // The window opens when the picture is complete, because it covers one that is. Then the other side is told.
+    bool complete = false, told = false, video = false;
+    ULONGLONG lastText = 0, videoSince = 0;
     int64_t copies = 0;
     const auto tell = [&](const std::string& what, const std::string& message) {
         std::fprintf(stderr, "fsengine: %s: %s\n", what.c_str(), message.c_str());
@@ -81,14 +85,19 @@ int wmain(int argc, wchar_t** argv) {
                 continue;
             }
             if (std::holds_alternative<Quit>(*message)) return false;
-            if (auto* hello = std::get_if<Hello>(&*message); hello && hello->version != 1) tell("version", "this engine speaks version 1");
+            if (auto* hello = std::get_if<Hello>(&*message)) {
+                if (hello->version != 1) tell("version", "this engine speaks version 1");
+                told = false;
+            }
             if (auto* scene = std::get_if<SceneMsg>(&*message)) {
                 fill = scene->fill;
                 if (scene->startAt != 0) tell("start", "a start time is not supported yet; playing from the start");
                 player.show(scene->video);
+                video = scene->video.has_value();
             }
-            if (auto* wish = std::get_if<PicturesMsg>(&*message)) asked = wish->width;
+            if (auto* wish = std::get_if<PicturesMsg>(&*message)) asked = wish->width, every = wish->every / 1000.0;
             if (auto* picture = std::get_if<TextMsg>(&*message)) {
+                lastText = t;
                 if (!text.take(line.sender, picture->handle, picture->seq, error)) {
                     std::fprintf(stderr, "fsengine: text: %s\n", error.c_str());
                     link->send(textDoneText(picture->seq, error));
@@ -100,11 +109,21 @@ int wmain(int argc, wchar_t** argv) {
 
         auto frame = player.frameFor(refresh, seconds, output->refreshHz());
         if (target) renderer->draw(target, width, height, frame.get(), text.view(), fill);
-        pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0);
+        pictures->want(always ? always : pictureLink && pictureLink->connected() ? asked : 0, always ? Pictures::EVERY : every);
         if (frame) pictures->take(*frame, player.path(), seconds);
         if (auto copy = pictures->ready()) {
             copies++;
             if (pictureLink) pictureLink->sendBytes(pictureBytes(*copy));
+        }
+        if (link && !complete) {
+            // a page without a video says nothing about one, so give it time
+            if (!videoSince && (frame || (!video && lastText && t - begun > 2500))) videoSince = t;
+            if (videoSince) complete = (lastText && t - lastText > 300) || t - videoSince > 3000;
+            if (complete) output->reveal();
+        }
+        if (link && !told && output->visible() && link->connected()) {
+            told = true;
+            link->send(shownText());
         }
         if (player.takeError(error)) tell("video", error);
         if (std::string path; link && player.takePlaying(path)) link->send(playingText(path));

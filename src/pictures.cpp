@@ -40,7 +40,8 @@ std::unique_ptr<Pictures> Pictures::create(Device& device, std::string& error) {
     return p;
 }
 
-void Pictures::want(int w) {
+void Pictures::want(int w, double every) {
+    apart = every;
     if (w == wanted) return;
     wanted = w;
     lastIndex = -1;
@@ -84,7 +85,7 @@ bool Pictures::resize(int w, int h) {
 void Pictures::take(const VideoFrame& v, const std::string& path, double seconds) {
     if (!wanted || !v.luma || v.width < 2 || v.height < 2) return;
     const bool other = path != lastPath || v.index < lastIndex;
-    if (!other && (v.index == lastIndex || (lastIndex >= 0 && seconds - last < EVERY))) return;
+    if (!other && (v.index == lastIndex || (lastIndex >= 0 && seconds - last < apart))) return;
     const int w = std::max(2, std::min({wanted, v.width, WIDEST}) & ~1);
     const int h = std::max(2, (int)std::lround((double)w * v.height / v.width / 2) * 2);
     if (!resize(w, h)) return;

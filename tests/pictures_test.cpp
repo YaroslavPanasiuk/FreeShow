@@ -94,19 +94,28 @@ int main(int argc, char** argv) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         CHECK(ms < 15, "waited %.1f ms", ms);
     }
+    // rarely, for a last picture in case the engine ends
+    p->want(640, 1.0);
+    count = 0;
+    for (int i = 0; i < 50; i++) {
+        auto g = dec->waitFor(181 + i, 1000);
+        if (g) p->take(*g, "b", 30 + i * 0.02);
+        if (i % 10 == 0 && arrives(*p)) count++;
+    }
+    CHECK(count == 1, "%d pictures in a second", count);
     p->want(0);
     CHECK(!arrives(*p), "pictures after the end");
 
     // never wider than the video, or than the limit
     p->want(5000);
-    p->take(*f, "a", 20);
+    p->take(*f, "a", 40);
     pic = arrives(*p);
     CHECK(pic && pic->width == Pictures::WIDEST && pic->height == 720, "width %d", pic ? pic->width : 0);
     if (argc > 3) {
         auto little = Decoder::open(*d, wide(std::string(argv[3]) + "/m709_480.mp4"), error);
         auto g = little ? little->waitFor(3, 5000) : nullptr;
         CHECK(g, "%s", error.c_str());
-        if (g) p->take(*g, "s", 21);
+        if (g) p->take(*g, "s", 41);
         pic = arrives(*p);
         CHECK(g && pic && pic->width == (g->width & ~1), "a small video: %d of %d", pic ? pic->width : 0, g ? g->width : 0);
         // a video with the other colour rule
@@ -116,7 +125,7 @@ int main(int argc, char** argv) {
     auto h = big ? big->waitFor(5, 5000) : nullptr;
     CHECK(h, "%s", error.c_str());
     p->want(640);
-    if (h) p->take(*h, "4K", 22);
+    if (h) p->take(*h, "4K", 42);
     pic = arrives(*p);
     CHECK(pic && pic->width == 640 && pic->height == 360, "4K");
     std::printf(failures ? "pictures: %d failures\n" : "pictures: all passed\n", failures);

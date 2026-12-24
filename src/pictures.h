@@ -22,7 +22,7 @@ class Pictures {
     static constexpr double EVERY = 0.030; // seconds: every second frame of 50 fps, every frame of 30 fps
 
     static std::unique_ptr<Pictures> create(Device& device, std::string& error);
-    void want(int width); // 0 for none
+    void want(int width, double every = EVERY); // 0 for none
     // seconds: when this frame is on screen
     void take(const VideoFrame& video, const std::string& path, double seconds);
     std::optional<Picture> ready(); // the newest one that has arrived
@@ -38,7 +38,7 @@ class Pictures {
     };
     Device& device;
     int wanted = 0, width = 0, height = 0;
-    double last = -1;
+    double last = -1, apart = EVERY;
     int64_t lastIndex = -1;
     std::string lastPath;
     ComPtr<ID3D11VertexShader> vertex;

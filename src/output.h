@@ -17,12 +17,15 @@ struct OutputStats {
 // A borderless window that fills one screen and shows a new picture at every refresh.
 class Output {
   public:
-    static std::unique_ptr<Output> open(Device& device, const std::wstring& display, std::string& error);
+    // not visible: run() draws without a target until reveal()
+    static std::unique_ptr<Output> open(Device& device, const std::wstring& display, bool visible, std::string& error);
     ~Output();
 
     // draws until drawFrame returns false. refresh and seconds tell when the picture will be visible.
     using Draw = std::function<bool(int64_t refresh, double seconds, ID3D11RenderTargetView* target, int width, int height)>;
     void run(const Draw& drawFrame);
+    void reveal() { revealed = true; }
+    bool visible() const { return onScreen; }
 
     double refreshHz() const { return counters.refreshHz; }
     const OutputStats& stats() const { return counters; }
@@ -43,7 +46,7 @@ class Output {
     HANDLE ready = nullptr;
     OutputStats counters;
     int64_t lastRefresh = 0, zero = 0, baseRefresh = 0, baseTime = 0;
-    bool started = false;
+    bool started = false, revealed = false, onScreen = false;
 };
 
 // exact refresh rate and position of a display such as \\.\DISPLAY1

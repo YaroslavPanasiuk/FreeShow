@@ -22,7 +22,8 @@ struct TextMsg {
 };
 // small copies of the video, for previews
 struct PicturesMsg {
-    int width = 0; // 0 for none
+    int width = 0;  // 0 for none
+    int every = 30; // ms, at least
 };
 struct Quit {};
 using Message = std::variant<Hello, SceneMsg, TextMsg, PicturesMsg, Quit>;
@@ -30,6 +31,7 @@ using Message = std::variant<Hello, SceneMsg, TextMsg, PicturesMsg, Quit>;
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 
 std::string helloText(const std::string& gpu, uint64_t luid);
+std::string shownText();
 std::string playingText(const std::string& path);
 std::string textDoneText(int64_t seq, const std::string& error);
 std::string errorText(const std::string& what, const std::string& message);
