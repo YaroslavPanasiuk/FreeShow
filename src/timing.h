@@ -1,6 +1,12 @@
 #pragma once
 #include <cstdint>
 
+// How a running video goes on, for others that have to keep step with it.
+struct Beat {
+    double fps = 0;   // 0: it stands, or changes at fixed refreshes
+    double since = 0; // seconds since the shown frame was due
+};
+
 // Decides which video frame belongs to which screen refresh. No graphics code, so it can be tested on its own.
 class FrameClock {
   public:
@@ -11,6 +17,7 @@ class FrameClock {
 
     // the refresh rate is close enough to a whole multiple of the clip rate to count refreshes
     bool locked() const { return perFrame > 0; }
+    Beat beat() const { return perFrame ? Beat{} : now; }
 
   private:
     double fps, hz;
@@ -18,4 +25,21 @@ class FrameClock {
     bool started = false;
     double offset = 0; // real time minus counted refreshes, smoothed
     int64_t anchorRefresh = 0, anchorFrame = 0, last = 0;
+    Beat now;
+};
+
+// Decides at which refreshes a picture goes out to a receiver with its own rate, such as NDI.
+// When that rate does not divide the screen's, the moments keep clear of the video's own changes, so no frame is sent twice or left out.
+class FramePick {
+  public:
+    FramePick(double fps, double screenHz);
+    bool due(int64_t refresh, double seconds, const Beat& video);
+
+  private:
+    double fps, hz;
+    int64_t every = 0; // refreshes, when the rates fit
+    bool started = false;
+    int64_t last = 0, count = 0;
+    double offset = 0; // real time minus counted refreshes, smoothed
+    double grid = 0;   // the moments: grid + n / fps
 };

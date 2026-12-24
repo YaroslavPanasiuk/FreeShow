@@ -25,6 +25,7 @@ class Layers {
     bool takeError(std::string& text, int& id);
     bool empty() const { return layers.empty(); }
     int newest() const; // 0 for none
+    Beat beat() const;    // of the newest video
     int decoding() const;
     DecoderStats decoder() const; // of the newest video
     PlayerCounters counters;

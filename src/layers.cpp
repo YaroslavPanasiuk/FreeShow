@@ -89,6 +89,11 @@ int Layers::newest() const {
     return l == layers.end() ? 0 : l->id;
 }
 
+Beat Layers::beat() const {
+    const auto l = std::max_element(layers.begin(), layers.end(), [](auto& a, auto& b) { return a.order < b.order; });
+    return l == layers.end() ? Beat{} : l->player->beat();
+}
+
 DecoderStats Layers::decoder() const {
     const auto l = std::max_element(layers.begin(), layers.end(), [](auto& a, auto& b) { return a.order < b.order; });
     return l == layers.end() ? DecoderStats{} : l->player->stats();

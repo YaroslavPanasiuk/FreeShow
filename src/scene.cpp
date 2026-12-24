@@ -64,6 +64,20 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
             if (p.width < 0 || p.every < 0) return error = "a negative number", std::nullopt;
             return p;
         }
+        if (type == "frames") {
+            FramesMsg f;
+            for (const json& v : j.at("streams")) {
+                StreamMsg s{v.at("id").get<std::string>(), v.at("width").get<int>() & ~1, v.at("height").get<int>(), v.at("fps").get<double>()};
+                if (s.width < 2 || s.height < 1 || s.width > 8192 || s.height > 8192) return error = "a size outside 2 to 8192", std::nullopt;
+                if (!(s.fps > 0 && s.fps <= 240)) return error = "a rate outside 0 to 240", std::nullopt;
+                for (auto& other : f.streams)
+                    if (other.id == s.id) return error = "two streams with one name", std::nullopt;
+                f.streams.push_back(std::move(s));
+            }
+            if (f.streams.size() > 2) return error = "more than two streams", std::nullopt;
+            return f;
+        }
+        if (type == "frameDone") return FrameDoneMsg{j.at("id").get<std::string>(), j.at("slot").get<int>()};
         return error = "unknown message type: " + type, std::nullopt;
     } catch (const json::exception& e) {
         return error = e.what(), std::nullopt;

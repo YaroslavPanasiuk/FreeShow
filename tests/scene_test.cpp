@@ -33,6 +33,20 @@ int main() {
     if (auto p = as<PicturesMsg>(R"({"type":"pictures","width":640})")) CHECK(p->width == 640 && p->every == 30, "values");
     if (auto p = as<PicturesMsg>(R"({"type":"pictures","width":640,"every":1000})")) CHECK(p->every == 1000, "every");
 
+    if (auto f = as<FramesMsg>(R"({"type":"frames","streams":[{"id":"main","width":3840,"height":2160,"fps":50},{"id":"b","width":1281,"height":720,"fps":29.97}]})")) {
+        CHECK(f->streams.size() == 2 && f->streams[0].id == "main" && f->streams[0].width == 3840 && f->streams[0].height == 2160 && f->streams[0].fps == 50, "values");
+        CHECK(f->streams[1].width == 1280 && f->streams[1].fps == 29.97, "pixels go in pairs");
+    }
+    if (auto f = as<FramesMsg>(R"({"type":"frames","streams":[]})")) CHECK(f->streams.empty(), "none");
+    if (auto f = as<FrameDoneMsg>(R"({"type":"frameDone","id":"main","slot":2})")) CHECK(f->id == "main" && f->slot == 2, "values");
+    bad(R"({"type":"frames"})");
+    bad(R"({"type":"frames","streams":[{"id":"a","width":0,"height":1,"fps":50}]})");
+    bad(R"({"type":"frames","streams":[{"id":"a","width":20000,"height":100,"fps":50}]})");
+    bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":0}]})");
+    bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":50},{"id":"a","width":100,"height":100,"fps":50}]})");
+    bad(R"({"type":"frames","streams":[{"id":"a","width":100,"height":100,"fps":50},{"id":"b","width":100,"height":100,"fps":50},{"id":"c","width":100,"height":100,"fps":50}]})");
+    bad(R"({"type":"frameDone","id":"main"})");
+
     bad("");
     bad(R"({"type":"pictures"})");
     bad(R"({"type":"pictures","width":-1})");

@@ -45,8 +45,22 @@ struct PicturesMsg {
     int width = 0;  // 0 for none
     int every = 30; // ms, at least
 };
+// finished pictures for senders such as NDI
+struct StreamMsg {
+    std::string id;
+    int width = 0, height = 0;
+    double fps = 0;
+    bool operator==(const StreamMsg&) const = default;
+};
+struct FramesMsg {
+    std::vector<StreamMsg> streams; // at most 2
+};
+struct FrameDoneMsg {
+    std::string id;
+    int slot = 0;
+};
 struct Quit {};
-using Message = std::variant<Hello, SceneMsg, AlphaMsg, ClockMsg, TextMsg, PicturesMsg, Quit>;
+using Message = std::variant<Hello, SceneMsg, AlphaMsg, ClockMsg, TextMsg, PicturesMsg, FramesMsg, FrameDoneMsg, Quit>;
 
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 

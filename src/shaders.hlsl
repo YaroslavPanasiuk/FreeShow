@@ -61,3 +61,28 @@ float2 smallChromaMain(Corner c) : SV_Target {
     const float3 rgb = areaRgb(c, 0);
     return (rgb.br - dot(rgb, BRIGHTNESS)) / float2(1.772, 1.402) + 128 / 255.0;
 }
+
+// A finished picture for NDI: UYVY, two pixels in one, coded as HD video (BT.709, limited range).
+Texture2D<float4> finished : register(t3);
+cbuffer Finished : register(b0) {
+    float2 scale; // pixels of the finished picture for one of the new
+};
+
+float3 finishedAt(int2 pixel) {
+    float3 colour = 0;
+    [branch] if (all(scale == 1)) colour = finished.Load(int3(pixel, 0)).rgb;
+    else {
+        float2 size;
+        finished.GetDimensions(size.x, size.y);
+        for (uint i = 0; i < 16; i++) colour += finished.SampleLevel(smooth, (pixel + (float2(i % 4, i / 4) + 0.5) / 4) * scale / size, 0).rgb / 16;
+    }
+    return colour;
+}
+
+float4 packedMain(Corner c) : SV_Target {
+    const float3 weight = float3(0.2126, 0.7152, 0.0722);
+    const int2 at = int2(c.position.xy) * int2(2, 1);
+    const float3 left = finishedAt(at), right = finishedAt(at + int2(1, 0)), both = (left + right) / 2;
+    const float2 colour = (both.br - dot(both, weight)) / float2(1.8556, 1.5748) * 224 + 128;
+    return float4(colour.x, dot(left, weight) * 219 + 16, colour.y, dot(right, weight) * 219 + 16) / 255;
+}

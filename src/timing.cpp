@@ -18,6 +18,7 @@ int64_t FrameClock::frameFor(int64_t refresh, double seconds) {
         const int64_t frame = (int64_t)std::floor(due + 0.5);
         last = started ? std::max(last, frame) : frame;
         started = true;
+        now = {fps, std::max(0.0, due + 0.5 - (double)last) / fps};
         return last;
     }
 
@@ -34,4 +35,40 @@ int64_t FrameClock::frameFor(int64_t refresh, double seconds) {
     else if (error < -0.75) anchorFrame--;
     last = anchorFrame + (refresh - anchorRefresh) / perFrame;
     return last;
+}
+
+FramePick::FramePick(double f, double screenHz) : fps(f), hz(screenHz) {
+    const double n = std::round(hz / fps);
+    if (hz < fps * 1.005) every = 1; // a slower screen gives all it has
+    else if (n >= 1 && std::abs(hz / fps / n - 1) < 0.005) every = (int64_t)n;
+}
+
+bool FramePick::due(int64_t refresh, double seconds, const Beat& video) {
+    const double measured = seconds - refresh / hz;
+    if (!started || std::abs(measured - offset) > 0.05) offset = measured;
+    else offset += (measured - offset) * 0.02;
+    const double t = refresh / hz + offset;
+    if (!started) {
+        started = true;
+        last = refresh;
+        grid = t;
+        return true;
+    }
+    if (every) {
+        if (refresh - last < every) return false;
+        last += (refresh - last) / every * every;
+        return true;
+    }
+    const double ratio = video.fps > fps ? video.fps / fps : video.fps ? fps / video.fps : 0;
+    if (ratio >= 1 && std::abs(ratio / std::round(ratio) - 1) < 0.005) {
+        // the first refresh after such a moment is as far from the change before as from the next
+        const double step = 1 / std::max(fps, video.fps);
+        const double spare = std::max(0.0, step - 1 / hz) / 2, best = t - video.since + spare;
+        const double move = best - grid - std::round((best - grid) / step) * step;
+        if (std::abs(move) > spare / 4) grid += move;
+    }
+    const int64_t n = (int64_t)std::floor((t - grid) * fps);
+    if (n <= count && n > count - 3) return false;
+    count = n;
+    return true;
 }

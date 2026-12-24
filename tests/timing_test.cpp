@@ -38,6 +38,27 @@ static void holds(const Result& r, int low, int high, const char* name) {
         if (f != first && f != last) CHECK(n >= low && n <= high, "%s: frame %lld held for %d refreshes", name, (long long)f, n);
 }
 
+// uneven steps in a minute of what NDI gets, and how many pictures it gets
+static std::pair<int, int> picked(double clipFps, double screenHz, double ndiFps, unsigned seed, double noise = 0.001) {
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<double> off(-noise, noise), start(0, 0.02);
+    FrameClock clock(clipFps, screenHz);
+    FramePick pick(ndiFps, screenHz);
+    std::vector<int64_t> got;
+    const double begin = start(random);
+    for (int64_t r = 0; r < (int64_t)(screenHz * 62); r++) {
+        const double seconds = r / screenHz + begin + off(random);
+        const int64_t frame = clock.frameFor(r, seconds);
+        if (pick.due(r, seconds, clock.beat()) && r > screenHz * 2) got.push_back(frame);
+    }
+    // the steps that even picking would give: one or two neighbouring sizes
+    const double step = clipFps / ndiFps;
+    int uneven = 0;
+    for (size_t i = 1; i < got.size(); i++)
+        if (got[i] - got[i - 1] < std::floor(step + 0.01) || got[i] - got[i - 1] > std::ceil(step - 0.01)) uneven++;
+    return {uneven, (int)got.size()};
+}
+
 int main() {
     for (unsigned seed = 1; seed <= 20; seed++) {
         {
@@ -64,6 +85,26 @@ int main() {
             CHECK(r.skipped == 1 && r.repeated == 0, "missedRefresh: %d skipped, %d repeated", r.skipped, r.repeated);
             CHECK(r.frames[100] == 101 && r.frames[299] == 300, "missedRefresh: %lld, %lld", (long long)r.frames[100], (long long)r.frames[299]);
         }
+    }
+    for (double hz : {50.0, 49.998, 59.94, 60.0, 120.002, 144.0})
+        for (auto [clip, ndi] : {std::pair{25.0, 50.0}, {50.0, 50.0}, {30.0, 30.0}, {25.0, 25.0}, {50.0, 25.0}, {60.0, 60.0}, {50.0, 1.0}})
+            for (unsigned seed = 1; seed <= 5; seed++) {
+                if (ndi > hz * 1.005 || (clip == 60 && hz < 59)) continue;
+                const auto [uneven, count] = picked(clip, hz, ndi, seed);
+                CHECK(uneven <= (clip > hz ? 5 : 3), "%g fps clip, %g Hz, NDI %g: %d uneven steps a minute", clip, hz, ndi, uneven);
+                CHECK(std::abs(count - ndi * 60) <= std::max(2.0, ndi * 60 * 0.003), "%g fps clip, %g Hz, NDI %g: %d pictures", clip, hz, ndi, count);
+            }
+    {
+        // a screen slower than NDI gives all it has; a standing picture goes on
+        FramePick slow(60, 50), still(50, 60);
+        int a = 0, b = 0;
+        for (int r = 0; r < 600; r++) a += slow.due(r, r / 50.0, {}), b += still.due(r, r / 60.0, {});
+        CHECK(a == 600 && b >= 499 && b <= 501, "slow screen %d, still picture %d", a, b);
+        // missed refreshes and a sleeping computer do not make it catch up
+        FramePick locked(50, 50);
+        a = 0;
+        for (int r : {0, 1, 2, 5, 6, 7, 1000, 1001}) a += locked.due(r, r / 50.0, {});
+        CHECK(a == 8, "after missed refreshes: %d", a);
     }
     std::printf(failures ? "timing: %d failures\n" : "timing: all passed\n", failures);
     return failures ? 1 : 0;

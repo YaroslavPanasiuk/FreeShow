@@ -36,6 +36,7 @@ class Player {
     void clock(const ClockMsg& c);
     // the frame for the picture that will be visible at this refresh; null until the first one is there
     std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
+    Beat beat() const { return pace && !paused ? pace->beat() : Beat{}; }
     void freeze(); // keeps the picture and gives the decoder back
     bool decoding() const { return decoder || opening.valid(); }
     bool takeStarted(); // once, when the first frame is on screen

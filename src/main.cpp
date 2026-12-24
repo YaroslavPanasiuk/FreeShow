@@ -4,6 +4,7 @@
 #include "pictures.h"
 #include "renderer.h"
 #include "scene.h"
+#include "sending.h"
 #include "textlayer.h"
 #include <cstdio>
 #include <share.h>
@@ -48,11 +49,15 @@ int wmain(int argc, wchar_t** argv) {
     for (auto& c : copiers)
         if (!(c.pictures = Pictures::create(*device, error))) return stop(2);
     std::unique_ptr<Link> link, pictureLink;
+    std::unique_ptr<Sending> sending;
     if (options.count("pipe")) {
         link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart), error);
         if (!link) return stop(3);
         pictureLink = Link::open(options["pipe"] + "-pictures", "", error);
         if (!pictureLink) return stop(3);
+        auto frameLink = Link::open(options["pipe"] + "-frames", "", error);
+        if (!frameLink) return stop(3);
+        sending = std::make_unique<Sending>(*device, std::move(frameLink));
     }
     auto output = Output::open(*device, wide(options["display"]), !link, error);
     if (!output) return stop(4);
@@ -77,7 +82,7 @@ int wmain(int argc, wchar_t** argv) {
     // The window opens when the picture is complete, because it covers one that is. Then the other side is told.
     bool complete = false, told = false;
     ULONGLONG lastText = 0, videoSince = 0;
-    int64_t copies = 0;
+    int64_t copies = 0, spared = -1;
     const auto tell = [&](const std::string& what, const std::string& message) {
         std::fprintf(stderr, "fsengine: %s: %s\n", what.c_str(), message.c_str());
         if (link) link->send(errorText(what, message));
@@ -109,6 +114,7 @@ int wmain(int argc, wchar_t** argv) {
             if (auto* alpha = std::get_if<AlphaMsg>(&*message)) layers.alpha(*alpha, seconds);
             if (auto* clock = std::get_if<ClockMsg>(&*message)) layers.clock(*clock, seconds);
             if (auto* wish = std::get_if<PicturesMsg>(&*message)) asked = wish->width, every = wish->every / 1000.0;
+            if (auto* wish = std::get_if<FramesMsg>(&*message)) sending->want(*wish, output->refreshHz());
             if (auto* picture = std::get_if<TextMsg>(&*message)) {
                 lastText = t;
                 if (!text.take(line.sender, picture->handle, picture->seq, error)) {
@@ -123,7 +129,15 @@ int wmain(int argc, wchar_t** argv) {
         auto& frames = layers.frames(refresh, seconds, output->refreshHz());
         videos.clear();
         for (auto& l : frames) videos.push_back({l.frame.get(), l.alpha});
-        if (target) renderer->draw(target, width, height, videos, text.view(), fill);
+        const bool send = told && sending && sending->wanted();
+        // the screen has gone, the receivers have not
+        if (!target && send && refresh != spared) spared = refresh, target = sending->spare(width = output->stats().width, height = output->stats().height);
+        if (target) {
+            ContextLock g(*device);
+            renderer->draw(target, width, height, videos, text.view(), fill);
+            if (send) sending->take(target, refresh, seconds, layers.beat());
+        }
+        if (sending) sending->listen();
         const auto newest = std::find_if(frames.begin(), frames.end(), [&](auto& l) { return l.id == layers.newest(); });
         const VideoFrame* frame = newest == frames.end() ? nullptr : newest->frame.get();
         for (auto& c : copiers)
@@ -156,6 +170,7 @@ int wmain(int argc, wchar_t** argv) {
             link->send(shownText());
         }
         if (int id; layers.takeError(error, id)) tell("video", error);
+        if (sending && sending->takeError(error)) tell("frames", error);
         for (int id : layers.takeStarted())
             if (link) link->send(playingText(id));
 
@@ -163,8 +178,9 @@ int wmain(int argc, wchar_t** argv) {
             logged = t;
             const OutputStats& o = output->stats();
             const DecoderStats d = layers.decoder();
-            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"behindSoundMs\":%.0f,\"decoders\":%d,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, layers.counters.shown, layers.counters.repeated,
-                         layers.counters.skipped, layers.counters.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, layers.counters.behindSound * 1000, layers.decoding(), o.waitMs, o.lockMs, o.drawMs, o.presentMs);
+            const auto [sent, leftOut] = sending ? sending->counts() : std::pair<int64_t, int64_t>{};
+            std::fprintf(log, "{\"t\":%.3f,\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"behindSoundMs\":%.0f,\"decoders\":%d,\"sent\":%lld,\"leftOut\":%lld,\"longest\":{\"wait\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}}\n", (t - begun) / 1000.0, o.refreshes, o.missed, layers.counters.shown, layers.counters.repeated,
+                         layers.counters.skipped, layers.counters.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, layers.counters.behindSound * 1000, layers.decoding(), sent, leftOut, o.waitMs, o.lockMs, o.drawMs, o.presentMs);
             output->resetLongest();
             std::fflush(log);
         }
