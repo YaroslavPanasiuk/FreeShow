@@ -155,6 +155,7 @@ struct Decoder::Impl {
     HRESULT createTexture(SharedFrame& f, UINT width, UINT height);
     bool publish();
     void fail(const std::string& why) {
+        if (own && own->lost()) return; // not the video's fault
         std::lock_guard g(m);
         if (counters.error.empty()) counters.error = why;
         changed.notify_all();

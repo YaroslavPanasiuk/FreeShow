@@ -21,6 +21,7 @@ struct Drawing {
     // visible; the seconds count from the start of the program, the same for all outputs.
     virtual bool prepare(int64_t refresh, double seconds) = 0;
     virtual bool needed() const = 0; // also while no screen shows it
+    virtual void moves() {}          // the thread is not stuck
     virtual void draw(ID3D11RenderTargetView* target, int width, int height) = 0; // holds the context
 };
 

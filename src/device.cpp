@@ -54,6 +54,22 @@ std::unique_ptr<Device> Device::create(const std::string& gpu, std::string& erro
     return createOn(chosen.Get(), error);
 }
 
+HANDLE deviceLost() {
+    static const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return event;
+}
+
+bool watchForLoss(ID3D11Device4* device, DWORD& cookie) { return SUCCEEDED(device->RegisterDeviceRemovedEvent(deviceLost(), &cookie)); }
+
+Device::~Device() {
+    if (watched) d3d->UnregisterDeviceRemoved(watch);
+}
+
+bool Device::lost() const {
+    if (FAILED(d3d->GetDeviceRemovedReason())) SetEvent(deviceLost());
+    return WaitForSingleObject(deviceLost(), 0) == WAIT_OBJECT_0;
+}
+
 std::unique_ptr<Device> Device::createOn(IDXGIAdapter1* chosen, std::string& error) {
     auto d = std::make_unique<Device>();
     ComPtr<ID3D11Device> device;
@@ -63,6 +79,7 @@ std::unique_ptr<Device> Device::createOn(IDXGIAdapter1* chosen, std::string& err
     if (FAILED(hr)) return error = "Direct3D 11 could not start: " + hresultText(hr), nullptr;
     if (FAILED(device.As(&d->d3d)) || FAILED(context.As(&d->ctx)) || FAILED(context.As(&d->lock))) return error = "Direct3D 11.4 is not available", nullptr;
     d->lock->SetMultithreadProtected(TRUE);
+    d->watched = watchForLoss(d->d3d.Get(), d->watch);
 
     DXGI_ADAPTER_DESC1 desc;
     chosen->GetDesc1(&desc);

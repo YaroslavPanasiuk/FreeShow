@@ -119,6 +119,7 @@ void Output::runTimed(Drawing& drawing) {
     bool started = false;
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     for (;;) {
+        drawing.moves();
         const int64_t refresh = std::max(lastRefresh + 1, (int64_t)std::ceil(secondsNow() * counters.refreshHz));
         const double seconds = refresh / counters.refreshHz;
         LARGE_INTEGER wait;
@@ -230,6 +231,7 @@ void Output::run(Drawing& drawing) {
     int64_t drawn = 0; // without a screen
 
     for (bool go = true; go;) {
+        drawing.moves();
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) go = false;

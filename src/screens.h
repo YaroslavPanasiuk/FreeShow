@@ -63,6 +63,7 @@ class Screen : Drawing {
     void post(Item item);
     void end() { ending = true; }
     bool running() const { return !ended; }
+    int idle() const { return (int)std::min<ULONGLONG>(GetTickCount64() - moved, 1000000); } // ms since its thread last went round
     std::optional<ScreenStats> report(); // the answer to Report
     void clearReport() {
         std::lock_guard g(m);
@@ -82,11 +83,13 @@ class Screen : Drawing {
     bool prepare(int64_t refresh, double seconds) override;
     bool needed() const override { return told && sending && sending->wanted(); }
     void draw(ID3D11RenderTargetView* target, int width, int height) override;
+    void moves() override { moved = GetTickCount64(); }
 
     Shared& shared;
     const std::wstring display;
     const bool atOnce;
     std::atomic<bool> ending{false}, ended{false};
+    std::atomic<ULONGLONG> moved{GetTickCount64()};
     std::mutex m;
     std::deque<Item> inbox;
     std::optional<ScreenStats> answer;
@@ -120,6 +123,7 @@ class Screens {
     void take(Message& message, DWORD sender);
     void newReader();
     bool running() const;
+    std::vector<std::pair<std::string, int>> idle() const;
     void askReports();
     bool reports(std::vector<ScreenStats>& out); // true when all have answered
 

@@ -93,12 +93,14 @@ struct FrameDoneMsg {
     int slot = 0;
     std::string memory; // where the slot is
 };
+struct Ping {}; // wants to know whether everything still moves
 struct Quit {};
-using Message = std::variant<Hello, OutputsMsg, SceneMsg, AlphaMsg, ClockMsg, TextMsg, PicturesMsg, FramesMsg, FrameDoneMsg, Quit>;
+using Message = std::variant<Ping, Hello, OutputsMsg, SceneMsg, AlphaMsg, ClockMsg, TextMsg, PicturesMsg, FramesMsg, FrameDoneMsg, Quit>;
 
 std::optional<Message> parseMessage(std::string_view line, std::string& error);
 
-std::string helloText(const std::string& gpu, uint64_t luid);
+std::string helloText(const std::string& gpu, uint64_t luid, unsigned long process);
+std::string pongText(const std::vector<std::pair<std::string, int>>& idle); // for each output: ms since it last moved
 std::string shownText(const std::string& output);
 std::string playingText(const std::string& output, int layer);
 std::string textDoneText(const std::string& output, int64_t seq, const std::string& error);

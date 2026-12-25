@@ -20,6 +20,7 @@ void Shared::tell(const std::string& what, const std::string& message) {
 
 Screen::Screen(Shared& s, const OutputMsg& w, std::wstring d, bool a) : wish(w), shared(s), display(std::move(d)), atOnce(a) {
     thread = std::thread([this] {
+        SetThreadDescription(GetCurrentThread(), wide("output " + wish.id).c_str());
         run();
         ended = true;
     });
@@ -53,7 +54,7 @@ void Screen::run() {
         if (output && !(c.pictures = Pictures::create(shared.device, error))) output.reset();
     if (!output) {
         std::fprintf(stderr, "fsengine: %s: %s\n", wish.id.c_str(), error.c_str());
-        if (shared.link) shared.link->send(outputErrorText(wish.id, error));
+        if (shared.link && !shared.device.lost()) shared.link->send(outputErrorText(wish.id, error));
         return;
     }
     const OutputStats& o = output->stats();
@@ -134,7 +135,7 @@ bool Screen::prepare(int64_t refresh, double seconds) {
     std::string error;
     if (int video; layers->takeError(error, video)) {
         std::fprintf(stderr, "fsengine: video: %s\n", error.c_str());
-        if (link) link->send(videoErrorText(video, error));
+        if (link && !shared.device.lost()) link->send(videoErrorText(video, error));
     }
     if (sending && sending->takeError(error)) shared.tell("frames", error);
     for (int id : layers->takeStarted())
@@ -252,6 +253,13 @@ void Screens::newReader() {
 
 bool Screens::running() const {
     return std::any_of(screens.begin(), screens.end(), [](auto& s) { return s->running(); });
+}
+
+std::vector<std::pair<std::string, int>> Screens::idle() const {
+    std::vector<std::pair<std::string, int>> all;
+    for (auto& s : screens)
+        if (s->running()) all.emplace_back(s->wish.id, s->idle());
+    return all;
 }
 
 void Screens::askReports() {

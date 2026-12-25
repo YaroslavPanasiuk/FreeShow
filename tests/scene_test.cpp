@@ -19,6 +19,8 @@ static void bad(const char* line) {
 int main() {
     if (auto h = as<Hello>(R"({"type":"hello","v":2})")) CHECK(h->version == 2, "version");
     as<Quit>(R"({"type":"quit"})");
+    as<Ping>(R"({"type":"ping"})");
+    CHECK(pongText({{"main", 5}, {"two", 3000}}) == R"({"idle":{"main":5,"two":3000},"type":"pong"})", "%s", pongText({{"main", 5}, {"two", 3000}}).c_str());
     if (auto o = as<OutputsMsg>(R"({"type":"outputs","outputs":[{"id":"main","at":[-3200,1080]},{"id":"stream","size":[1921,1080],"fps":50}]})")) {
         CHECK(o->outputs.size() == 2 && o->outputs[0] == (OutputMsg{"main", true, -3200, 1080}), "a screen");
         CHECK(o->outputs[1] == (OutputMsg{"stream", false, 0, 0, 1920, 1080, 50}), "no screen");

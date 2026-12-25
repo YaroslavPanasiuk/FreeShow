@@ -47,6 +47,7 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
     try {
         const std::string type = j.at("type").get<std::string>();
         if (type == "hello") return Hello{j.at("v").get<int>()};
+        if (type == "ping") return Ping{};
         if (type == "quit") return Quit{};
         if (type == "outputs") {
             OutputsMsg all;
@@ -156,10 +157,16 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
     }
 }
 
-std::string helloText(const std::string& gpu, uint64_t luid) {
+std::string helloText(const std::string& gpu, uint64_t luid, unsigned long process) {
     char hex[24];
     std::snprintf(hex, sizeof hex, "%llx", (unsigned long long)luid);
-    return write({{"type", "hello"}, {"v", 2}, {"gpu", gpu}, {"luid", hex}});
+    return write({{"type", "hello"}, {"v", 2}, {"gpu", gpu}, {"luid", hex}, {"pid", process}});
+}
+
+std::string pongText(const std::vector<std::pair<std::string, int>>& idle) {
+    json all = json::object();
+    for (auto& [id, ms] : idle) all[id] = ms;
+    return write({{"type", "pong"}, {"idle", all}});
 }
 
 std::string shownText(const std::string& output) { return write({{"type", "shown"}, {"output", output}}); }

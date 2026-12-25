@@ -8,6 +8,8 @@
 // With a pipe the outputs come from there; --at then only tells which screen counts for --gpu auto.
 // --pictures: make copies this wide even without a preview, for measuring
 // --alone-seconds: end when nobody has been connected for so long; 0 for never
+// --lose-after: act after so many seconds as if the graphics driver was reset, for tests
+// Ends with 0, or 2: no graphics device, 3: no pipe, 4: no screen, 5: no statistics, 6: the graphics device was lost
 int wmain(int argc, wchar_t** argv) {
     std::map<std::string, std::string> options{{"gpu", "auto"}, {"max-seconds", "600"}};
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -16,6 +18,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const double maxSeconds = std::atof(options["max-seconds"].c_str());
     const double aloneSeconds = std::atof(options["alone-seconds"].c_str());
+    const double loseAfter = std::atof(options["lose-after"].c_str());
     std::string error;
     const auto stop = [&](int code) {
         std::fprintf(stderr, "fsengine: %s\n", error.c_str());
@@ -34,6 +37,13 @@ int wmain(int argc, wchar_t** argv) {
         rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
     }
 
+    // at once and without closing anything, which could hang with a driver in trouble; FreeShow starts the program again
+    HANDLE lost;
+    RegisterWaitForSingleObject(&lost, deviceLost(), [](void*, BOOLEAN) {
+        std::fprintf(stderr, "fsengine: the graphics device was lost\n");
+        std::fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 6);
+    }, nullptr, INFINITE, WT_EXECUTEONLYONCE);
     auto device = Device::create(options["gpu"], error, displays[0]);
     if (!device) return stop(2);
     auto renderer = Renderer::create(*device, error);
@@ -41,7 +51,7 @@ int wmain(int argc, wchar_t** argv) {
     const HANDLE news = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::unique_ptr<Link> link, pictureLink, frameLink;
     if (options.count("pipe")) {
-        link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart), error);
+        link = Link::open(options["pipe"], helloText(device->name, ((uint64_t)(uint32_t)device->luid.HighPart << 32) | device->luid.LowPart, GetCurrentProcessId()), error);
         if (link) pictureLink = Link::open(options["pipe"] + "-pictures", "", error);
         if (pictureLink) frameLink = Link::open(options["pipe"] + "-frames", "", error);
         if (!frameLink) return stop(3);
@@ -75,6 +85,7 @@ int wmain(int argc, wchar_t** argv) {
             WaitForSingleObject(news, 10);
             const ULONGLONG t = GetTickCount64();
             if (maxSeconds > 0 && t - begun > maxSeconds * 1000) break;
+            if (loseAfter > 0 && t - begun > loseAfter * 1000) SetEvent(deviceLost());
             if (link && link->connected()) connected = t;
             if (link && aloneSeconds > 0 && t - connected > aloneSeconds * 1000) break;
             if (!link && !screens.running()) {
@@ -86,6 +97,7 @@ int wmain(int argc, wchar_t** argv) {
                 auto message = parseMessage(line.text, error);
                 if (!message) shared.tell("message", error);
                 else if (std::holds_alternative<Quit>(*message)) go = false;
+                else if (std::holds_alternative<Ping>(*message)) link->send(pongText(screens.idle()));
                 else {
                     if (auto* hello = std::get_if<Hello>(&*message); hello && hello->version != 2) shared.tell("version", "this engine speaks version 2");
                     screens.take(*message, line.sender);
