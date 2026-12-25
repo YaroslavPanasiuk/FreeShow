@@ -65,7 +65,6 @@ foreach(gpu nvidia intel amd)
 endforeach()
 add_test(NAME scene COMMAND scene_test)
 set_tests_properties(output_nvidia output_intel output_amd PROPERTIES RUN_SERIAL TRUE) # they need the screen for themselves
-set_tests_properties(loop_nvidia loop_intel loop_amd PROPERTIES RUN_SERIAL TRUE) # exact also at 200 frames a second, which a busy PC does not always manage
 
 add_executable(fsengine src/main.cpp)
 target_link_libraries(fsengine engine)

@@ -6,8 +6,12 @@
 #include <cmath>
 #include <functional>
 #include <thread>
+#include <timeapi.h>
 
 using namespace std::chrono_literals;
+
+// as the program does it: otherwise a refresh here comes up to 16 ms late, and the next one right after it
+inline const MMRESULT fineTimer = timeBeginPeriod(1);
 
 struct Screen {
     Device& d;
