@@ -26,7 +26,7 @@ foreach(shader "vertex vs_5_0" "video ps_5_0" "text ps_5_0" "smallLuma ps_5_0" "
     DEPENDS src/shaders.hlsl VERBATIM)
   list(APPEND SHADER_HEADERS "${SHADERS}/shader_${name}.h")
 endforeach()
-add_library(engine STATIC src/timing.cpp src/device.cpp src/decoder.cpp src/player.cpp src/renderer.cpp src/output.cpp src/scene.cpp src/link.cpp src/textlayer.cpp src/pictures.cpp src/layers.cpp src/frames.cpp src/sending.cpp src/screens.cpp ${SHADER_HEADERS})
+add_library(engine STATIC src/timing.cpp src/device.cpp src/decoder.cpp src/player.cpp src/renderer.cpp src/output.cpp src/scene.cpp src/link.cpp src/across.cpp src/textlayer.cpp src/pictures.cpp src/layers.cpp src/frames.cpp src/sending.cpp src/screens.cpp ${SHADER_HEADERS})
 target_include_directories(engine PRIVATE "${SHADERS}")
 target_include_directories(engine SYSTEM PUBLIC "${FFMPEG}/include" third_party)
 target_link_directories(engine PUBLIC "${FFMPEG}/lib")

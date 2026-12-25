@@ -112,8 +112,8 @@ bool Screen::prepare(int64_t refresh, double seconds) {
 
     Link* link = shared.link;
     const ULONGLONG t = GetTickCount64();
-    for (int64_t seq : text->finished())
-        if (link) link->send(textDoneText(wish.id, seq, ""));
+    for (const auto& [seq, problem] : text->finished())
+        if (link) link->send(textDoneText(wish.id, seq, problem));
     if (sending) sending->poll();
     copies();
     frames = &layers->frames(refresh, seconds, output->refreshHz());
