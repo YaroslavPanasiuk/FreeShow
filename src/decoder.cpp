@@ -1,6 +1,7 @@
 #include "decoder.h"
 #include <algorithm>
 #include <atomic>
+#include <avrt.h>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -222,7 +223,13 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     if (!(clip.fps > 0)) return error = "the video has no frame rate", false;
     clip.frames = s->nb_frames > 0 ? s->nb_frames : std::llround(format->duration / (double)AV_TIME_BASE * clip.fps);
     firstPts = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time;
-    thread = std::thread([this] { run(); });
+    thread = std::thread([this] {
+        // like the drawing: on a busy PC the queue would run empty, and the video stand still
+        DWORD task = 0;
+        const HANDLE priority = AvSetMmThreadCharacteristicsW(L"Playback", &task);
+        run();
+        if (priority) AvRevertMmThreadCharacteristics(priority);
+    });
     return true;
 }
 
