@@ -32,6 +32,11 @@ extraResources:
 win:
     target: NSIS
     icon: build/public/icon.png
+    # The native engine for output videos: put the content of its build/package here before packing.
+    # Without this folder FreeShow is packed without it, and the setting for it does not appear.
+    extraResources:
+        - from: native-engine
+          to: engine
     asarUnpack:
         - "**/node_modules/macadam/**/*.node"
         - "**/node_modules/libspotifyctl/**/*"

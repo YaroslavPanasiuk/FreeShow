@@ -9,6 +9,7 @@
 /public/*.ts
 /build/
 /dist/
+/native-engine/
 
 *.env
 
