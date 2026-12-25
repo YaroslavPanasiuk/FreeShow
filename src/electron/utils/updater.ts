@@ -1,4 +1,5 @@
 // import { Notification, app } from "electron"
+import { app } from "electron"
 import { autoUpdater } from "electron-updater"
 import { isProd } from ".."
 
@@ -6,6 +7,8 @@ import { isProd } from ".."
 
 export default async function checkForUpdates() {
     if (!isProd) return
+    // a build with changes of its own ("1.6.9+engine.1") must not be replaced by the official one
+    if (app.getVersion().includes("+")) return
 
     try {
         await autoUpdater.checkForUpdatesAndNotify()

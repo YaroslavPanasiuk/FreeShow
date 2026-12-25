@@ -1,5 +1,6 @@
 import { get } from "svelte/store"
 import { activePopup, alertUpdates, isDev, popupData, special } from "./../stores"
+import { isOtherVersion } from "./versions"
 
 interface UpdateData {
     latestVersion: string
@@ -22,7 +23,7 @@ export async function getUpdateData(currentVersion: string, includeBeta: boolean
     return {
         latestVersion,
         changelog,
-        hasUpdate: !!latestVersion && currentVersion !== latestVersion
+        hasUpdate: isOtherVersion(currentVersion, latestVersion)
     }
 }
 

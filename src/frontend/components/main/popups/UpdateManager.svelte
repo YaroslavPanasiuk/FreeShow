@@ -10,6 +10,7 @@
     import MaterialToggleSwitch from "../../inputs/MaterialToggleSwitch.svelte"
     import InputRow from "../../input/InputRow.svelte"
     import { registerPopupSubmit } from "../../../utils/popup"
+    import { isCustomBuild, isOtherVersion } from "../../../utils/versions"
 
     registerPopupSubmit(downloadLatest)
 
@@ -52,7 +53,7 @@
     }
 
     function downloadLatest() {
-        if (!hasUpdate || !latestVersion) return
+        if (!hasUpdate || !latestVersion || customBuild) return
 
         const isBeta = latestVersion.includes("-beta")
         sendMain(Main.URL, isBeta ? "https://github.com/ChurchApps/FreeShow/releases" : "https://freeshow.app/?download")
@@ -61,7 +62,9 @@
     onMount(checkUpdates)
 
     $: isBeta = $version.includes("-beta")
-    $: versionsMatch = !!latestVersion && $version === latestVersion
+    $: versionsMatch = !!latestVersion && !isOtherVersion($version, latestVersion)
+    // the official download and the automatic updates do not have the changes of a custom build
+    $: customBuild = isCustomBuild($version)
 </script>
 
 <div class="settings">
@@ -72,7 +75,9 @@
         </div>
     </InputRow>
 
-    <MaterialToggleSwitch label="settings.auto_updates" checked={$special.autoUpdates} on:change={(e) => updateSpecial(e.detail, "autoUpdates")} />
+    {#if !customBuild}
+        <MaterialToggleSwitch label="settings.auto_updates" checked={$special.autoUpdates} on:change={(e) => updateSpecial(e.detail, "autoUpdates")} />
+    {/if}
 </div>
 
 {#if !loading && !versionsMatch && latestVersion}
@@ -83,7 +88,9 @@
     </div>
 {/if}
 
-{#if hasUpdate}
+{#if hasUpdate && customBuild}
+    <p style="max-width: 500px;margin-top: 10px;white-space: normal;"><T id="about.custom_build" /></p>
+{:else if hasUpdate}
     <MaterialButton variant="contained" style="margin-top: 10px;" icon="download" on:click={downloadLatest}>
         <T id="about.download_latest" />
     </MaterialButton>

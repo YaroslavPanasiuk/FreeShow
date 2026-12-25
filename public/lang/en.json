@@ -63,6 +63,7 @@
         "new_update": "New update available",
         "download_latest": "Download the latest version",
         "download_auto": "You have auto update enabled, please wait a few minutes for the update to be downloaded and installed automatically, then restart the application.",
+        "custom_build": "A newer official FreeShow is available. You are using a version with changes of its own, which the official one does not have. Please ask whoever gave you this version for a new one.",
         "changes": "What's new"
     },
     "tooltip": {
