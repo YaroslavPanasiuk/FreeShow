@@ -37,7 +37,8 @@ Needed: Windows 10 or 11 (64 bits), the Visual Studio Build Tools with C++, a Wi
 ./build.ps1 -NoTest    # builds only: build/fsengine.exe
 ```
 
-`fsengine.exe` needs the four FFmpeg libraries next to it; the build puts them there.
+`fsengine.exe` needs the four FFmpeg libraries next to it. The folder `build/package` holds them all together with the licence texts: this
+is what belongs into an installer. Microsoft's C++ runtime is inside `fsengine.exe`. Its DLLs must not be passed on beside a GPL program.
 
 ## Tests
 
@@ -61,7 +62,7 @@ of `fsengine.exe`. They talk through a named pipe, one JSON object per line; the
 
 ## Licence
 
-**Not decided yet.** Until a licence file is added, no permission to use, change or share this code is given.
+Copyright (C) 2026 YaroslavPanasiuk. GNU General Public License, version 3, the same as FreeShow; the text is in `LICENSE`. There is no
+warranty.
 
-Parts by others: `third_party/json.hpp` ([JSON for Modern C++](https://github.com/nlohmann/json), MIT licence). FFmpeg is not included; it is
-used as separate libraries under the LGPL.
+Parts by others, FFmpeg (LGPL) and JSON for Modern C++ (MIT), are listed in `THIRD-PARTY.md`.

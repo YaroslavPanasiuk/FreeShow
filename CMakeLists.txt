@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.25)
 project(fsengine CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Microsoft's runtime inside the programs: a PC may not have its DLLs, and the GPL does not allow passing them on beside a program
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 add_compile_options(/W4 /permissive- /utf-8 /EHsc)
 # incremental linking has left old library code in a program
 add_link_options(/INCREMENTAL:NO)
@@ -68,6 +70,10 @@ set_tests_properties(output_nvidia output_intel output_amd PROPERTIES RUN_SERIAL
 
 add_executable(fsengine src/main.cpp)
 target_link_libraries(fsengine engine)
+# everything an installer needs
+install(TARGETS fsengine DESTINATION .)
+install(FILES ${FFMPEG_DLLS} LICENSE THIRD-PARTY.md DESTINATION .)
+install(FILES "${FFMPEG}/LICENSE.txt" DESTINATION . RENAME FFMPEG-LICENSE.txt)
 
 # The capture module of FreeShow (github.com/schplay/osr-capture) must read pages drawn on any of the cards. Its folder is optional.
 set(CAPTURE "${CMAKE_SOURCE_DIR}/../osr-capture" CACHE PATH "folder with osr-capture")
