@@ -79,7 +79,7 @@ export class EngineHost {
 
     private open(at: [number, number]) {
         const link: EngineLink = new EngineLink(
-            { connect: () => net.connect(`\\\\.\\pipe\\${PIPE}`), launch: () => this.launch(at, link) },
+            { connect: () => net.connect(`\\\\.\\pipe\\${PIPE}`), launch: () => this.launch(at, link), kill: (pid) => this.kill(pid) },
             {
                 ...this.events,
                 connected: () => {
@@ -90,10 +90,10 @@ export class EngineHost {
                     this.dropPictures()
                     this.events.lost()
                 },
-                failed: (reason) => {
+                failed: (reason, lasting) => {
                     logEngine(`not used any more: ${reason}`)
                     this.close()
-                    this.events.failed(reason)
+                    this.events.failed(reason, lasting)
                 },
                 log: logEngine
             },
@@ -101,6 +101,15 @@ export class EngineHost {
         )
         this.link = link
         link.setPictures(this.pictures.width, this.pictures.every)
+    }
+
+    private kill(pid: number) {
+        if (pid <= 0 || pid === process.pid) return
+        try {
+            process.kill(pid) // on Windows this ends it at once
+        } catch (err) {
+            logEngine(String(err))
+        }
     }
 
     private launch(at: [number, number], link: EngineLink) {

@@ -10,6 +10,7 @@ import { OutputHelper } from "../OutputHelper"
 import { ENGINE_PROGRAM, EngineHost, logEngine } from "./EngineHost"
 import { engineLook } from "./EngineLook"
 import { EnginePictures } from "./EnginePictures"
+import { EngineRefusals } from "./EngineRefusals"
 import { engineCanServe, engineStreams, follows, ownPictures, type Served } from "./EngineStreams"
 import { EngineVideos, type VideoLayer } from "./EngineVideos"
 import { MediaLayers } from "./MediaLayers"
@@ -28,6 +29,7 @@ const PREVIEW_EVERY_MS = 30
 const SCENE_WITHIN_MS = 500 // its videos come right after a page is complete
 const LOOKS_AFTER_MS = 300 // a change of content reaches the outputs one after the other
 const ALIVE_EVERY_MS = 500 // as an output window does (sharedFrames.ts)
+const COME_BACK_EVERY_MS = 250
 
 type Layer = VideoLayer & { alpha: number }
 /** display: null for a hidden output; size: in real pixels; files: the videos it shows; shown: the engine has its complete picture on screen; told: when its window last got a picture */
@@ -35,7 +37,9 @@ type Entry = { id: string; display: Display | null; size: { width: number; heigh
 
 export class Engine {
     private static outputs = new Map<string, Entry>()
-    private static refused = new Set<string>() // the engine could not show these; they stay with FreeShow until they are switched off
+    private static refusals = new EngineRefusals()
+    private static returning: NodeJS.Timeout | null = null
+    private static bounds = new Map<string, Rectangle>() // of the outputs that are switched on
     private static gaveUp = false
     private static hooked = false
     private static requests = new Map<string, number>() // by output; a later start or stop replaces an earlier start
@@ -57,11 +61,21 @@ export class Engine {
             shown: (id) => this.nowShown(id),
             // the page waits for this before it lets the last background go
             playing: (id, layer) => this.tick(id, layer),
-            videoFailed: (video) => this.videos.showing(video).forEach((id) => this.refuse(id, true)),
-            outputFailed: (id) => this.refuse(id, false),
-            failed: () => {
+            videoFailed: (video, reason) => {
+                const file = this.videos.pathOf(video)
+                if (file) for (const id of this.videos.showing(video)) this.refuseVideo(id, file, reason)
+            },
+            outputFailed: (id) => this.refuse(id),
+            failed: (_reason, lasting) => {
                 this.gaveUp = true
-                for (const id of [...this.outputs.keys()]) this.leave(id)
+                for (const o of [...this.outputs.values()]) {
+                    // the next try is up to the user
+                    if (o.display) this.refusals.output(o.id)
+                    this.leave(o.id)
+                }
+                this.gaveUp = lasting
+                // an engine that could not be ended may still cover them
+                for (const id of this.bounds.keys()) this.windowOf(id)?.moveTop()
             },
             picture: (picture) => {
                 this.pictures.show(picture)
@@ -135,7 +149,7 @@ export class Engine {
         if (this.gaveUp) return // all of them are leaving
         const [screens, hidden] = [true, false].map((s) => [...this.outputs.values()].filter((o) => !!o.display === s))
         const all = OutputHelper.getKeys()
-            .filter((id) => !this.refused.has(id))
+            .filter((id) => !this.refusals.has(id))
             .map((id) => this.served(id))
         const own = ownPictures(
             all,
@@ -205,7 +219,9 @@ export class Engine {
 
     /** the output is on screen; only one that fills a whole screen is taken over */
     static start(outputId: string, bounds: Rectangle) {
-        if (!ENGINE_PROGRAM || this.gaveUp || this.active(outputId) || this.refused.has(outputId)) return
+        if (!ENGINE_PROGRAM) return
+        this.bounds.set(outputId, bounds)
+        if (this.gaveUp || this.active(outputId) || this.refusals.has(outputId)) return
         if (!this.hooked) app.on("will-quit", () => this.host.quit())
         this.hooked = true
         const request = this.newRequest(outputId)
@@ -277,6 +293,11 @@ export class Engine {
         window.webContents.send(OUTPUT, { channel: "ENGINE_SHOWS", data: { outputId: entry.id, active: entry.shown, pictures: this.pictures.of(entry.id) } })
     }
 
+    private static windowOf(id: string) {
+        const window = OutputHelper.getOutput(id)?.window
+        return window && !window.isDestroyed() && window.isVisible() ? window : null
+    }
+
     /** the normal window shows the first frame of its own video again */
     static windowPlays(outputId: string) {
         this.windowReady.get(outputId)?.()
@@ -291,6 +312,8 @@ export class Engine {
     static scene(outputId: string, layers: Layer[], fill: number[], at: number) {
         const entry = this.outputs.get(outputId)
         if (!entry) return
+        const bad = this.refusals.known(layers.map((l) => l.path))
+        if (bad) return this.refuseVideo(outputId, bad)
         const pixels = entry.display ? entry.size.width / entry.display.bounds.width : 1
         const looks = layers.map((l) => {
             const { look, unknown } = engineLook(l.mediaStyle, pixels, l.around)
@@ -337,7 +360,10 @@ export class Engine {
     static stop(outputId: string, { staysVisible = false, closing = false } = {}) {
         if (!ENGINE_PROGRAM) return
         this.newRequest(outputId)
-        if (!staysVisible) this.refused.delete(outputId)
+        if (!staysVisible) {
+            this.refusals.forget(outputId)
+            this.bounds.delete(outputId)
+        }
         // a hidden one stays as long as there is a screen, whatever is switched on or off
         if (this.outputs.get(outputId)?.display === null && !closing && this.canServe(outputId)) return
         this.leave(outputId, { staysVisible, closing })
@@ -350,11 +376,33 @@ export class Engine {
         this.start(outputId, bounds)
     }
 
-    private static refuse(outputId: string, staysVisible: boolean) {
-        logEngine(`output ${outputId} goes back to its window`)
-        this.refused.add(outputId)
+    private static refuse(outputId: string) {
+        logEngine(`output ${outputId} stays with its window`)
+        this.refusals.output(outputId)
         this.newRequest(outputId)
-        this.leave(outputId, { staysVisible })
+        this.leave(outputId)
+    }
+
+    /** reason: from the engine, or empty when it is known already */
+    private static refuseVideo(outputId: string, file: string, reason = "") {
+        logEngine(`output ${outputId} goes back to its window for a video`)
+        this.refusals.video(outputId, file, reason)
+        this.newRequest(outputId)
+        this.leave(outputId, { staysVisible: true })
+        this.returning ??= setInterval(() => this.comeBack(), COME_BACK_EVERY_MS)
+    }
+
+    // the video has gone that the engine could not play
+    private static comeBack() {
+        for (const id of this.refusals.free()) {
+            logEngine(`output ${id} can go to the engine again`)
+            const bounds = this.bounds.get(id)
+            if (bounds) this.start(id, bounds)
+            else this.shareOut()
+        }
+        if (this.refusals.waiting || !this.returning) return
+        clearInterval(this.returning)
+        this.returning = null
     }
 
     private static leave(outputId: string, { staysVisible = false, closing = false } = {}) {
@@ -393,6 +441,7 @@ export class Engine {
     /** FreeShow's playing states, also while no engine runs, for the next one */
     static playing(states: any) {
         if (!ENGINE_PROGRAM) return
+        this.refusals.update(states)
         const { news, split } = this.videos.update(states)
         const link = this.host.link
         if (!link) return

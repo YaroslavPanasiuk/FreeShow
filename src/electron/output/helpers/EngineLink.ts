@@ -10,6 +10,8 @@ export interface EngineIO {
     connect(): Duplex
     /** starts the program; false when it could not be started */
     launch(): boolean
+    /** ends a program that stands still */
+    kill(pid: number): void
 }
 export interface EngineEvents {
     /** a new connection: the engine knows the scenes but has no text yet */
@@ -24,8 +26,8 @@ export interface EngineEvents {
     videoFailed(video: number, reason: string): void
     /** the engine cannot show this output; the others go on */
     outputFailed(output: string, reason: string): void
-    /** the engine cannot be used; called once, nothing is sent afterwards */
-    failed(reason: string): void
+    /** the engine cannot be used; called once, nothing is sent afterwards; lasting: another try would end the same way */
+    failed(reason: string, lasting: boolean): void
     log(text: string): void
 }
 /** the screen with this pixel, or a picture without a screen */
@@ -54,6 +56,16 @@ const HAND_BACK_WITHIN_MS = 1500
 // one crash is repaired, the second within a minute is not
 const STARTS_ALLOWED = 2
 const STARTS_WINDOW_MS = 60_000
+// The engine ends with this code when the graphics driver was reset. The driver needs a moment, and this is not the engine's fault.
+const DEVICE_LOST = 6
+const DRIVER_BACK_WITHIN_MS = 15_000
+const DRIVER_RETRY_MS = 1000
+const DRIVER_LOSSES_ALLOWED = 3 // within STARTS_WINDOW_MS
+// An engine that stands still keeps its connection. So it is asked, and tells how long each output has not moved.
+const ASK_EVERY_MS = 1000
+const SILENT_MS = 3000
+const STANDS_MS = 2500 // twice in a row
+const KILLED_PAUSE_MS = 500
 const NO_STREAMS = JSON.stringify({ type: "frames", streams: [] })
 
 export class EngineLink {
@@ -68,6 +80,14 @@ export class EngineLink {
     private stopped = false
     private running = false // a program this link started
     private lostAt = Infinity // since when there is no connection
+    private launchedAt = -Infinity
+    private driverLosses: number[] = []
+    private asking: NodeJS.Timeout | null = null
+    private askedAt = 0
+    private heardAt = 0
+    private standing = new Map<string, number>() // answers in a row
+    private pid = 0
+    private killed = { pid: 0, at: -Infinity }
 
     constructor(
         private io: EngineIO,
@@ -190,10 +210,10 @@ export class EngineLink {
         socket?.end()
     }
 
-    private fail(reason: string) {
+    private fail(reason: string, lasting = false) {
         if (this.stopped) return
         this.stop()
-        this.events.failed(reason)
+        this.events.failed(reason, lasting)
     }
 
     private active(id: string) {
@@ -254,6 +274,11 @@ export class EngineLink {
             if (this.stopped) return
             if (wasConnected) this.events.lost()
             if (this.lostAt === Infinity) this.lostAt = Date.now()
+            const pause = this.running ? 0 : this.pauseBeforeLaunch()
+            if (pause > 0) {
+                this.retry = setTimeout(() => this.connect(), pause)
+                return
+            }
             if (!this.running && !this.launch()) return
             if (Date.now() - this.lostAt > ANSWER_WITHIN_MS) return this.fail("it does not answer")
             this.retry = setTimeout(() => this.connect(), RETRY_MS)
@@ -264,19 +289,79 @@ export class EngineLink {
 
     private launch(): boolean {
         const now = Date.now()
-        this.starts = this.starts.filter((t) => now - t < STARTS_WINDOW_MS)
-        if (this.starts.length >= STARTS_ALLOWED) return (this.fail("it stopped twice within a minute"), false)
-        this.starts.push(now)
+        this.driverLosses = this.driverLosses.filter((t) => now - t < STARTS_WINDOW_MS)
+        if (this.driverLosses.length > DRIVER_LOSSES_ALLOWED) return (this.fail("the graphics driver failed several times"), false)
+        if (!this.driverResets(now)) {
+            this.starts = this.starts.filter((t) => now - t < STARTS_WINDOW_MS)
+            if (this.starts.length >= STARTS_ALLOWED) return (this.fail("it stopped twice within a minute"), false)
+            this.starts.push(now)
+        }
+        this.launchedAt = now
         this.lostAt = now
         this.running = true
-        if (!this.io.launch()) return (this.fail("it could not be started"), false)
+        if (!this.io.launch()) return (this.fail("it could not be started", true), false)
         return true
     }
 
     /** the program this link started has ended */
     exited(code: number | null) {
         this.running = false
+        if (code === DEVICE_LOST) this.driverLosses.push(Date.now())
         this.events.log(`engine ended with ${code}`)
+    }
+
+    private driverResets(now: number) {
+        return now - (this.driverLosses.at(-1) ?? -Infinity) < DRIVER_BACK_WITHIN_MS
+    }
+
+    private pauseBeforeLaunch() {
+        const now = Date.now()
+        // the one that was ended may still hold the pipe
+        return Math.max(this.killed.at + KILLED_PAUSE_MS - now, this.driverResets(now) ? this.launchedAt + DRIVER_RETRY_MS - now : 0)
+    }
+
+    private watch(pid: number) {
+        this.pid = pid
+        this.askedAt = this.heardAt = Date.now()
+        this.asking = setInterval(() => this.ask(), ASK_EVERY_MS)
+    }
+
+    private unwatch() {
+        if (this.asking) clearInterval(this.asking)
+        this.asking = null
+        this.standing.clear()
+    }
+
+    private ask() {
+        const now = Date.now()
+        // FreeShow itself was busy, or the PC was asleep: the answers may still wait to be read
+        if (now - this.askedAt > 2 * ASK_EVERY_MS) {
+            this.heardAt = now
+            this.standing.clear()
+        } else if (now - this.heardAt >= SILENT_MS) return this.end("it does not answer")
+        this.askedAt = now
+        this.write(JSON.stringify({ type: "ping" }))
+    }
+
+    /** idle: ms since each output last moved */
+    private answered(idle: { [output: string]: number }) {
+        if (!this.asking) return
+        this.heardAt = Date.now()
+        for (const [output, ms] of Object.entries(idle || {})) {
+            const times = ms > STANDS_MS ? (this.standing.get(output) || 0) + 1 : 0
+            this.standing.set(output, times)
+            if (times >= 2) return this.end(`output ${output} stands still`)
+        }
+    }
+
+    // a new one follows, as after a crash
+    private end(reason: string) {
+        this.events.log(`engine is ended: ${reason}`)
+        const socket = this.socket
+        this.unwatch()
+        this.killed = { pid: this.pid, at: Date.now() }
+        this.io.kill(this.pid)
+        if (this.socket === socket) socket?.destroy()
     }
 
     private receive(line: string) {
@@ -288,14 +373,19 @@ export class EngineLink {
         }
         if (msg.type === "textDone") {
             this.release(msg.seq)
-            if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card")
+            if (msg.error === "other-gpu") this.fail("FreeShow draws on another graphics card", true)
             else if (msg.error) this.events.log(`text refused: ${msg.error}`)
         } else if (msg.type === "shown") {
             if (this.active(msg.output)) this.events.shown(msg.output)
         } else if (msg.type === "playing") {
             if (this.active(msg.output)) this.events.playing(msg.output, msg.id)
-        } else if (msg.type === "hello") this.events.log(`connected, drawing on ${msg.gpu}`)
-        else if (msg.type === "error") {
+        } else if (msg.type === "pong") this.answered(msg.idle)
+        else if (msg.type === "hello") {
+            this.events.log(`connected, drawing on ${msg.gpu}`)
+            if (!Number.isInteger(msg.pid) || this.asking) return
+            if (msg.pid === this.killed.pid && Date.now() - this.killed.at < STARTS_WINDOW_MS) return this.fail("it hangs and cannot be ended")
+            this.watch(msg.pid)
+        } else if (msg.type === "error") {
             this.events.log(`${msg.what}: ${msg.message}`)
             // the normal window plays more formats; never leave a screen without its picture
             if (msg.what === "video") this.events.videoFailed(msg.video, msg.message)
@@ -323,6 +413,7 @@ export class EngineLink {
 
     private dropConnection() {
         this.socket = null
+        this.unwatch()
         for (const [id, entry] of [...this.entries]) {
             entry.alpha = ""
             this.dropText(entry)

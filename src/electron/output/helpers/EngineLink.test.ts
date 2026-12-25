@@ -41,6 +41,7 @@ function setup({ alreadyRunning = false, starts = true, answers = true, clockOf 
             })
             return s
         },
+        kill: vi.fn((_pid: number) => {}),
         launch: vi.fn(() => {
             if (starts) up = true
             return starts
@@ -48,14 +49,16 @@ function setup({ alreadyRunning = false, starts = true, answers = true, clockOf 
     }
     const link = new EngineLink(io, events, clockOf)
     for (const o of outputs) link.add(o)
-    const crash = () => {
+    const crash = (code = 1) => {
         up = false
         socket.emit("close")
-        link.exited(1)
+        link.exited(code)
     }
+    const greet = (pid = 77) => answer({ type: "hello", v: 2, gpu: "card", pid })
+
     const answer = (msg: any) => socket.emit("data", JSON.stringify(msg) + "\n")
     const texture = () => ({ release: vi.fn() })
-    return { socket: () => socket, link, sent, log, events, io, crash, answer, texture, types: () => sent.map((m) => m.type) }
+    return { greet, setAnswers: (a: boolean) => (answers = a), socket: () => socket, link, sent, log, events, io, crash, answer, texture, types: () => sent.map((m) => m.type) }
 }
 
 describe("EngineLink", () => {
@@ -184,12 +187,148 @@ describe("EngineLink", () => {
     it("gives up when the program cannot start or never answers", async () => {
         const a = setup({ starts: false })
         await wait(50)
-        expect(a.events.failed).toHaveBeenCalledTimes(1)
+        expect(a.events.failed.mock.calls).toEqual([["it could not be started", true]])
         const b = setup({ answers: false })
         await wait(4000)
         expect(b.events.failed).not.toHaveBeenCalled()
         await wait(2000)
-        expect(b.events.failed).toHaveBeenCalledTimes(1)
+        expect(b.events.failed.mock.calls).toEqual([["it does not answer", false]])
+    })
+
+    describe("a lost graphics device (exit code 6)", () => {
+        it("tries again every second until the driver is back, without counting it as crashes", async () => {
+            const t = setup()
+            await wait(150)
+            t.setAnswers(false) // no device yet, the program ends with code 2
+            t.crash(6)
+            for (let i = 0; i < 6; i++) {
+                await wait(1000)
+                t.link.exited(2)
+            }
+            expect(t.io.launch.mock.calls.length).toBeGreaterThanOrEqual(6)
+            expect(t.io.launch.mock.calls.length).toBeLessThanOrEqual(8)
+            expect(t.events.failed).not.toHaveBeenCalled()
+            t.setAnswers(true)
+            await wait(1500)
+            expect(t.events.connected).toHaveBeenCalledTimes(2)
+        })
+
+        it("gives up when it does not come back", async () => {
+            const t = setup()
+            await wait(150)
+            t.setAnswers(false)
+            t.crash(6)
+            for (let i = 0; i < 25; i++) {
+                await wait(1000)
+                t.link.exited(2)
+            }
+            expect(t.events.failed).toHaveBeenCalledTimes(1)
+            expect(t.events.failed.mock.calls[0][1]).toBe(false)
+        })
+
+        it("gives up when the driver fails again and again", async () => {
+            const t = setup()
+            await wait(150)
+            for (let i = 0; i < 4; i++) {
+                t.crash(6)
+                await wait(4000)
+            }
+            expect(t.events.failed.mock.calls).toEqual([["the graphics driver failed several times", false]])
+            expect(t.io.launch).toHaveBeenCalledTimes(4)
+        })
+    })
+
+    describe("a sign of life", () => {
+        const alive = async (t: ReturnType<typeof setup>, seconds: number, idle: (i: number) => any = () => ({ main: 20 })) => {
+            for (let i = 0; i < seconds; i++) {
+                await wait(1000)
+                t.answer({ type: "pong", idle: idle(i) })
+            }
+        }
+        const pings = (t: ReturnType<typeof setup>) => t.types().filter((x) => x === "ping").length
+
+        it("asks every second and leaves an engine alone that answers", async () => {
+            const t = setup()
+            await wait(150)
+            t.greet()
+            await alive(t, 10)
+            expect(pings(t)).toBe(10)
+            expect(t.io.kill).not.toHaveBeenCalled()
+        })
+
+        it("does not watch an engine that does not know the question", async () => {
+            const t = setup({ alreadyRunning: true })
+            await wait(150)
+            t.answer({ type: "hello", v: 2, gpu: "card" })
+            await wait(10_000)
+            expect(pings(t)).toBe(0)
+            expect(t.io.kill).not.toHaveBeenCalled()
+        })
+
+        it("ends a silent engine within 4 seconds and starts it again", async () => {
+            const t = setup()
+            t.link.setScene("main", video("C:/a.mp4"), [0, 0, 0], 5)
+            await wait(150)
+            t.greet()
+            await alive(t, 3)
+            t.io.kill.mockImplementation(() => t.crash())
+            await wait(4100)
+            expect(t.io.kill.mock.calls).toEqual([[77]])
+            expect(t.events.lost).toHaveBeenCalledTimes(1)
+            await wait(1000)
+            expect(t.io.launch).toHaveBeenCalledTimes(2)
+            expect(t.types().slice(-3)).toEqual(["hello", "outputs", "scene"])
+            t.greet(78)
+            await alive(t, 5)
+            expect(t.io.kill).toHaveBeenCalledTimes(1)
+        })
+
+        it("ends it when one output stands still, but not for a single late answer", async () => {
+            const t = setup()
+            await wait(150)
+            t.greet()
+            await alive(t, 6, (i) => ({ main: 5, second: i === 3 ? 4000 : 10 }))
+            expect(t.io.kill).not.toHaveBeenCalled()
+            await alive(t, 2, () => ({ main: 5, second: 4000 }))
+            expect(t.io.kill).toHaveBeenCalledTimes(1)
+        })
+
+        it("does not blame the engine when FreeShow was busy or the PC asleep", async () => {
+            const t = setup()
+            await wait(150)
+            t.greet()
+            await alive(t, 3)
+            vi.setSystemTime(Date.now() + 3_600_000)
+            await wait(2500)
+            expect(t.io.kill).not.toHaveBeenCalled()
+            await alive(t, 3)
+            expect(t.io.kill).not.toHaveBeenCalled()
+        })
+
+        it("gives up when the program cannot be ended", async () => {
+            const t = setup()
+            await wait(150)
+            t.greet()
+            await wait(4100)
+            expect(t.io.kill).toHaveBeenCalledTimes(1)
+            await wait(1000)
+            t.greet()
+            expect(t.events.failed.mock.calls).toEqual([["it hangs and cannot be ended", false]])
+        })
+
+        it("starts an engine it only found again, after that one has ended", async () => {
+            const t = setup({ alreadyRunning: true })
+            await wait(150)
+            t.greet()
+            t.io.kill.mockImplementation(() => t.crash())
+            await wait(3100)
+            expect(t.io.kill).toHaveBeenCalledTimes(1)
+            const at = Date.now()
+            expect(t.io.launch).not.toHaveBeenCalled()
+            await wait(700)
+            expect(t.io.launch).toHaveBeenCalledTimes(1)
+            expect(Date.now() - at).toBeLessThan(1000)
+        })
     })
 
     it("releases a text picture once when the engine has copied it", async () => {

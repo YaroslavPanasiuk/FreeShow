@@ -96,6 +96,10 @@ export class EngineVideos {
         return [...new Set(this.shown.filter((s) => s.video === video).map((s) => s.output))]
     }
 
+    pathOf(video: number) {
+        return this.places.get(video)?.path
+    }
+
     /** FreeShow's playing states changed; split: the outputs with a new number, because they go their own way now */
     update(states: any, now = Date.now()): { news: VideoNews[]; split: string[] } {
         this.states = states || {}
