@@ -88,6 +88,18 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(200ms);
         const json again = ask(e);
         CHECK(again.is_object() && again["b"] < 200, "output b goes on, but the answer is %s", again.dump().c_str());
+
+        // a decoder that stands still is told like a video that cannot be played; a paused video is not
+        json still = scene("a", {{70, A}});
+        still["videos"][0]["paused"] = true;
+        e.main.say(still);
+        e.main.say(scene("b", {}));
+        CHECK(!e.wait({{"type", "error"}}, 4), "a paused video counts as failed");
+        e.main.say(scene("a", {{71, A}}));
+        CHECK(e.wait({{"type", "playing"}, {"id", 71}}, 3), "does not play");
+        suspend(e.process.dwProcessId, L"decoder", true);
+        CHECK(!e.wait({{"type", "error"}}, 2) && e.wait({{"type", "error"}, {"what", "video"}, {"video", 71}}, 3), "no word about the decoder that stands still");
+        suspend(e.process.dwProcessId, L"decoder", false);
     }
     {
         Engine e;

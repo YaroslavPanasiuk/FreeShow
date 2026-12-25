@@ -31,6 +31,7 @@ struct DecoderStats {
     int64_t starved = 0; // asked for a frame that was not ready
     bool ended = false;  // no loop, and the last frame is decoded
     std::string error;   // set when decoding stopped
+    int64_t ahead = 0;   // bytes of the file that are read already
 };
 
 // How many decoded frames a video may need again later, by the limits of its level. codec: AV_CODEC_ID_H264 (27) or HEVC (173)

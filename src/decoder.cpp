@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include "reader.h"
 #include <algorithm>
 #include <atomic>
 #include <avrt.h>
@@ -24,6 +25,7 @@ extern "C" {
 
 namespace {
 constexpr size_t QUEUE = 6;
+constexpr ULONGLONG STUCK_MS = 3000; // decoding a few frames never takes so long
 constexpr size_t IN_USE = 3; // frames the drawing side may still be reading after it moved on
 
 std::string avText(int code) {
@@ -52,6 +54,19 @@ void reserveFrames(AVCodecContext* c) {
     }
     av_buffer_unref(&c->hw_frames_ctx);
     c->hw_frames_ctx = frames;
+}
+
+int readFile(void* reader, uint8_t* to, int n) {
+    const int got = static_cast<Reader*>(reader)->read(to, n);
+    return got > 0 ? got : got ? AVERROR(EIO) : AVERROR_EOF;
+}
+
+int64_t seekFile(void* reader, int64_t offset, int whence) {
+    auto* r = static_cast<Reader*>(reader);
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return r->size();
+    r->seek(whence == SEEK_CUR ? r->place() + offset : whence == SEEK_END ? r->size() + offset : offset);
+    return r->place();
 }
 
 AVPixelFormat chooseD3D11(AVCodecContext* c, const AVPixelFormat* formats) {
@@ -97,6 +112,8 @@ struct Decoder::Impl {
     std::unique_ptr<Device> own;
     ComPtr<ID3D11Fence> fence, fenceSeen; // the same fence on the decoder's and on the drawing side
     uint64_t fenceValue = 0;
+    std::unique_ptr<Reader> reader;
+    AVIOContext* input = nullptr;
     AVFormatContext* format = nullptr;
     AVCodecContext* codec = nullptr;
     AVBufferRef* hw = nullptr;
@@ -115,6 +132,7 @@ struct Decoder::Impl {
     ClipInfo clip;
     DecoderStats counters;
     std::atomic<bool> stop{false};
+    std::atomic<ULONGLONG> worked{GetTickCount64()}; // when the thread last came forward or got something to do
     std::optional<Start> wanted; // a jump the thread has not seen yet
     bool loop = true;
     std::thread thread;
@@ -132,12 +150,15 @@ struct Decoder::Impl {
     ~Impl() {
         stop = true;
         changed.notify_all();
+        if (reader) reader->cancel();
         if (thread.joinable()) thread.join();
         av_frame_free(&frame);
         av_frame_free(&spare);
         av_packet_free(&packet);
         avcodec_free_context(&codec);
         avformat_close_input(&format);
+        if (input) av_freep(&input->buffer);
+        avio_context_free(&input);
         av_buffer_unref(&hw);
     }
 
@@ -150,6 +171,7 @@ struct Decoder::Impl {
         return wanted.has_value();
     }
     bool receive(bool& gotFrame);
+    bool stuck() const { return queue.size() < QUEUE && !counters.ended && !reader->waiting() && GetTickCount64() - worked > STUCK_MS; }
     bool openSharing(std::string& error);
     std::shared_ptr<SharedFrame> takeTexture();
     HRESULT createTexture(SharedFrame& f, UINT width, UINT height);
@@ -177,6 +199,14 @@ bool Decoder::Impl::openSharing(std::string& error) {
 }
 
 bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
+    reader = Reader::open(path, error);
+    if (!reader) return false;
+    reader->loops(loop);
+    constexpr int CHUNK = 64 * 1024;
+    input = avio_alloc_context((unsigned char*)av_malloc(CHUNK), CHUNK, 0, reader.get(), readFile, nullptr, seekFile);
+    format = avformat_alloc_context();
+    if (!input || !format) return error = "out of memory", false;
+    format->pb = input;
     int r = avformat_open_input(&format, utf8(path).c_str(), nullptr, nullptr);
     if (r < 0) return error = "cannot open the video: " + avText(r), false;
     r = avformat_find_stream_info(format, nullptr);
@@ -228,6 +258,7 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     clip.frames = s->nb_frames > 0 ? s->nb_frames : std::llround(format->duration / (double)AV_TIME_BASE * clip.fps);
     firstPts = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time;
     thread = std::thread([this] {
+        SetThreadDescription(GetCurrentThread(), L"decoder");
         // like the drawing: on a busy PC the queue would run empty, and the video stand still
         DWORD task = 0;
         const HANDLE priority = AvSetMmThreadCharacteristicsW(L"Playback", &task);
@@ -307,6 +338,7 @@ bool Decoder::Impl::publish() {
 
 bool Decoder::Impl::receive(bool& gotFrame) {
     gotFrame = false;
+    worked = GetTickCount64();
     int r = avcodec_receive_frame(codec, frame);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return true;
     if (r < 0) return fail("decoding failed: " + avText(r)), false;
@@ -399,6 +431,7 @@ void Decoder::Impl::run() {
             continue;
         }
         int r = av_read_frame(format, packet);
+        worked = GetTickCount64();
         if (r == AVERROR_EOF) {
             if (!inThisLoop) return fail("the video holds no frames");
             if (!loops++) {
@@ -477,7 +510,7 @@ std::shared_ptr<VideoFrame> Decoder::frameAt(int64_t index) {
         impl->queue.pop_front();
         moved = true;
     }
-    if (moved) impl->changed.notify_all();
+    if (moved) impl->worked = GetTickCount64(), impl->changed.notify_all();
     if (!impl->current || impl->current->index < index) impl->counters.starved++;
     // another screen may be a frame ahead
     if (impl->current && impl->current->index > index)
@@ -505,6 +538,7 @@ void Decoder::seek(const Start& to) {
     impl->wanted->at = std::max(0.0, to.at);
     impl->counters.ended = false;
     impl->jumps++;
+    impl->worked = GetTickCount64();
     impl->queue.clear();
     if (impl->current) impl->recent.push_back(std::move(impl->current)); // still being drawn
     impl->current = nullptr;
@@ -519,7 +553,9 @@ void Decoder::numberFrom(int64_t first) {
 
 void Decoder::setLoop(bool on) {
     std::lock_guard g(impl->m);
+    if (on && !impl->loop) impl->worked = GetTickCount64();
     impl->loop = on;
+    impl->reader->loops(on);
     impl->changed.notify_all();
 }
 
@@ -532,5 +568,7 @@ DecoderStats Decoder::stats() const {
     std::lock_guard g(impl->m);
     DecoderStats s = impl->counters;
     s.queued = (int)impl->queue.size();
+    s.ahead = impl->reader->ready();
+    if (s.error.empty() && impl->stuck()) s.error = "the graphics card stopped decoding";
     return s;
 }

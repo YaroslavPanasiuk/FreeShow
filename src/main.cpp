@@ -9,7 +9,7 @@
 // --pictures: make copies this wide even without a preview, for measuring
 // --alone-seconds: end when nobody has been connected for so long; 0 for never
 // --lose-after: act after so many seconds as if the graphics driver was reset, for tests
-// Ends with 0, or 2: no graphics device, 3: no pipe, 4: no screen, 5: no statistics, 6: the graphics device was lost
+// Ends with 0, or 2: no graphics device, 3: no pipe, 4: no screen, 5: no statistics, 6: the graphics device was lost, 7: it could not end properly
 int wmain(int argc, wchar_t** argv) {
     std::map<std::string, std::string> options{{"gpu", "auto"}, {"max-seconds", "600"}};
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -96,8 +96,11 @@ int wmain(int argc, wchar_t** argv) {
             while (go && link && link->next(line)) {
                 auto message = parseMessage(line.text, error);
                 if (!message) shared.tell("message", error);
-                else if (std::holds_alternative<Quit>(*message)) go = false;
-                else if (std::holds_alternative<Ping>(*message)) link->send(pongText(screens.idle()));
+                else if (std::holds_alternative<Quit>(*message)) {
+                    go = false;
+                    // a driver or a drive that does not answer must not keep the program
+                    std::thread([] { Sleep(8000), TerminateProcess(GetCurrentProcess(), 7); }).detach();
+                } else if (std::holds_alternative<Ping>(*message)) link->send(pongText(screens.idle()));
                 else {
                     if (auto* hello = std::get_if<Hello>(&*message); hello && hello->version != 2) shared.tell("version", "this engine speaks version 2");
                     screens.take(*message, line.sender);
@@ -122,8 +125,8 @@ int wmain(int argc, wchar_t** argv) {
             const auto numbers = [&](const ScreenStats& s) {
                 char text[900];
                 const auto& [id, o, v, d, copies, sent, leftOut] = s;
-                std::snprintf(text, sizeof text, "\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"behindSoundMs\":%.0f,\"sent\":%lld,\"leftOut\":%lld,\"longest\":{\"wait\":%.1f,\"prepare\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}",
-                              o.refreshes, o.missed, v.shown, v.repeated, v.skipped, v.late, d.decoded, d.queued, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, v.behindSound * 1000, sent, leftOut, o.waitMs, o.prepareMs, o.lockMs, o.drawMs, o.presentMs);
+                std::snprintf(text, sizeof text, "\"refreshes\":%lld,\"missed\":%lld,\"shown\":%lld,\"repeated\":%lld,\"skipped\":%lld,\"late\":%lld,\"decoded\":%lld,\"queued\":%d,\"aheadMB\":%.1f,\"gpuMs\":%.3f,\"hz\":%.3f,\"exactTiming\":%s,\"pictures\":%lld,\"behindSoundMs\":%.0f,\"sent\":%lld,\"leftOut\":%lld,\"longest\":{\"wait\":%.1f,\"prepare\":%.1f,\"lock\":%.1f,\"draw\":%.1f,\"present\":%.1f}",
+                              o.refreshes, o.missed, v.shown, v.repeated, v.skipped, v.late, d.decoded, d.queued, d.ahead / 1e6, o.gpuMs, o.refreshHz, o.exactTiming ? "true" : "false", copies, v.behindSound * 1000, sent, leftOut, o.waitMs, o.prepareMs, o.lockMs, o.drawMs, o.presentMs);
                 return std::string(text);
             };
             std::string outputs;
