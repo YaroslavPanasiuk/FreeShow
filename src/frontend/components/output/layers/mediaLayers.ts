@@ -15,7 +15,7 @@ export const mediaFill = writable<{ [outputId: string]: string }>({})
 
 // clock: playback start time (now minus currentTime); only outputs in step share a decode
 // id: the same file can be shown twice during a fade
-export type MediaSlot = { id: number; el: HTMLElement; outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; clock: number | null; leaving: boolean; onTick: () => void; onAgain: () => void; shown?: boolean; fade?: LateFade }
+export type MediaSlot = { id: number; el: HTMLElement; outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; clock: number | null; leaving: boolean; onTick: () => void; onAgain: () => void; shown?: boolean; fade?: LateFade; newStyle?: MediaStyle; watcher?: MutationObserver }
 
 const slots = new Set<MediaSlot>()
 const lastSent: { [outputId: string]: string } = {}
@@ -33,6 +33,7 @@ const FOLLOW_MS = 300
 let followUntil = 0
 let following = false
 let lastAlphas = ""
+let lastAround = ""
 function followFades() {
     if (!byEngine || !slots.size) return
     followUntil = performance.now() + FOLLOW_MS
@@ -45,6 +46,13 @@ function readFades() {
     const at = pageTime()
     for (const s of slots) if (s.el.isConnected) (outputs[s.outputId] ||= []).push([s.id, Math.round(alphaOf(s, at) * 10000) / 10000])
     for (const [outputId, values] of Object.entries(outputs)) send(OUTPUT, ["MEDIA_ALPHA"], { outputId, at, values })
+    // the filter of a slide changes slowly
+    const around = JSON.stringify([...slots].map((s) => [s.id, aroundOf(s.el)]))
+    if (around !== lastAround) {
+        lastAround = around
+        followUntil = performance.now() + FOLLOW_MS
+        for (const outputId of Object.keys(outputs)) report(outputId)
+    }
     const alphas = JSON.stringify(outputs)
     if (alphas !== lastAlphas) followUntil = performance.now() + FOLLOW_MS
     lastAlphas = alphas
@@ -71,6 +79,16 @@ document.addEventListener(
     },
     true
 )
+
+/** the CSS filters of what the slot is in, the nearest first */
+function aroundOf(el: HTMLElement) {
+    const filters: string[] = []
+    for (let node = el.parentElement; node; node = node.parentElement) {
+        const filter = getComputedStyle(node).filter
+        if (filter && filter !== "none") filters.push(filter)
+    }
+    return filters.join(" ")
+}
 
 /** the opacity the engine should show */
 function alphaOf(s: MediaSlot, at: number) {
@@ -110,11 +128,21 @@ listen()
 
 export function addMediaSlot(slot: MediaSlot) {
     slots.add(slot)
+    // a filter can also change at once, without an event
+    slot.watcher = new MutationObserver(followFades)
+    for (let node = slot.el.parentElement; node; node = node.parentElement) slot.watcher.observe(node, { attributes: true, attributeFilter: ["style"] })
     mediaLayered.update((a) => ({ ...a, [slot.outputId]: true }))
     report(slot.outputId)
 }
 
+/** The settings were changed while the video is shown. Only the native engine can take them over without starting the video again. */
+export function restyleMediaSlot(slot: MediaSlot, mediaStyle: MediaStyle) {
+    slot.newStyle = mediaStyle
+    if (byEngine) report(slot.outputId)
+}
+
 export function removeMediaSlot(slot: MediaSlot) {
+    slot.watcher?.disconnect()
     slots.delete(slot)
     if (![...slots].some((s) => s.outputId === slot.outputId)) mediaLayered.update((a) => ({ ...a, [slot.outputId]: false }))
     report(slot.outputId)
@@ -142,7 +170,7 @@ export function report(outputId: string) {
     const ordered = [...slots].filter((s) => s.outputId === outputId && s.el.isConnected).sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
     const at = pageTime()
     // layers at opacity 0 are reported too, so a source exists before it fades in
-    const layers = ordered.map((s) => ({ id: s.id, path: s.path, mediaStyle: s.mediaStyle, startAt: s.startAt, clock: s.clock, leaving: s.leaving, alpha: Math.round(alphaOf(s, at) * 1000) / 1000 }))
+    const layers = ordered.map((s) => ({ id: s.id, path: s.path, mediaStyle: (byEngine && s.newStyle) || s.mediaStyle, startAt: s.startAt, clock: s.clock, leaving: s.leaving, ...(byEngine ? { around: aroundOf(s.el) } : {}), alpha: Math.round(alphaOf(s, at) * 1000) / 1000 }))
     const fill = toRgb(fills[outputId] || "black")
     const message = JSON.stringify({ layers, fill })
     if (lastSent[outputId] === message) return

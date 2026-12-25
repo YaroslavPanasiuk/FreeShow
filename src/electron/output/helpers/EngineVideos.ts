@@ -2,9 +2,11 @@
 // and the native output engine decodes every number once. It keeps its own even pace; it only has to hear about pauses, jumps and
 // the loop, and about the time while a video is heard. No Electron in here, so it can be tested on its own.
 
+import { engineCourse, type EngineCourse } from "./EngineLook"
+
 /** time: seconds in the file at the moment of asking */
-export type VideoClock = { time: number; paused: boolean; loop: boolean; sound: boolean }
-export type VideoLayer = { id: number; path: string; startAt?: number; mediaStyle?: any; leaving?: boolean }
+export type VideoClock = { time: number; paused: boolean; loop: boolean; sound: boolean } & EngineCourse
+export type VideoLayer = { id: number; path: string; startAt?: number; mediaStyle?: any; leaving?: boolean; around?: string }
 /** jump: go to this time; tell: something else changed; keep: nothing to send */
 export type VideoNews = VideoClock & { id: number; send: "jump" | "tell" | "keep" }
 
@@ -19,11 +21,23 @@ const TELL_EVERY_MS = 1000
 // as MediaLayers decides; the drift videoSync.ts tolerates before it seeks
 const SAME_PLACE = 0.8
 
+const courseOf = ({ speed, from, to, soft }: EngineCourse): EngineCourse => ({ speed, from, to, soft })
+const sameCourse = (a: EngineCourse, b: EngineCourse) => a.speed === b.speed && a.from === b.from && a.to === b.to && a.soft === b.soft
+
+/** a loop ends at "end" and goes on at "start": with a soft loop the first seconds have been seen by then */
+function round({ duration, from, to, soft }: Place) {
+    const end = to && (!duration || to < duration) ? to : duration
+    const first = from < end ? from : 0
+    const start = first + Math.min(soft, (end - first) / 2)
+    return { start, end, length: end - start }
+}
+
 export class EngineVideos {
     private states: any = {}
     private places = new Map<number, Place & { path: string; told: number }>()
     private shown: Shown[] = []
     private last = 0
+    private changed = new Set<number>()
 
     get count() {
         return this.places.size
@@ -35,9 +49,13 @@ export class EngineVideos {
         this.shown = this.shown.filter((s) => s.output !== output)
         const kept = layers.map((l) => before.find((s) => s.layer === l.id && s.path === l.path))
         const numbers = layers.map((l, i) => {
-            if (kept[i]) return kept[i]!.video
+            const course = engineCourse(l.mediaStyle)
+            if (kept[i]) {
+                this.setCourse(kept[i]!.video, course, now)
+                return kept[i]!.video
+            }
             const startAt = Math.max(Number(l.startAt) || 0, Number(l.mediaStyle?.fromTime) || 0)
-            const place = this.read(l.path, output, now) || { time: startAt, at: now, duration: 0, paused: false, loop: true, sound: false }
+            const place = this.read(l.path, output, now, course) || { time: startAt, at: now, duration: 0, paused: false, loop: true, sound: false, ...course }
             // the same file twice on one output: the older one is on its way out and keeps its own pace
             return this.numberAt(l.path, place, now, new Set(kept.map((k) => k?.video)))
         })
@@ -45,6 +63,21 @@ export class EngineVideos {
         this.shown.push(...layers.map((l, i) => ({ output, layer: l.id, path: l.path, video: numbers[i], leaving: !!l.leaving })))
         this.clean()
         return layers.map((l, i) => ({ ...l, video: numbers[i] }))
+    }
+
+    /** the videos whose speed, start, end or soft loop was changed while they are shown */
+    takeChanged() {
+        const videos = [...this.changed].filter((id) => this.places.has(id))
+        this.changed.clear()
+        return videos
+    }
+
+    // the settings belong to the file, so the other outputs with this number get the same ones
+    private setCourse(video: number, course: EngineCourse, now: number) {
+        const place = this.places.get(video)
+        if (!place || sameCourse(place, course)) return
+        this.places.set(video, { ...place, time: this.timeOf(place, now), at: now, ...course })
+        this.changed.add(video)
     }
 
     /** this output shows nothing any more */
@@ -74,7 +107,7 @@ export class EngineVideos {
                 if (s.video !== id || s.leaving) continue
                 // the same file twice on one output: only the newer one is meant
                 if (this.shown.some((o) => o.output === s.output && o.path === s.path && o.layer > s.layer)) continue
-                const own = this.read(s.path, s.output, now)
+                const own = this.read(s.path, s.output, now, place)
                 if (!own) continue
                 const group = groups.find((g) => this.together(g.place, own, now))
                 if (!group) groups.push({ place: own, shown: [s] })
@@ -97,14 +130,14 @@ export class EngineVideos {
             }
 
             const next = groups[0].place
-            const off = this.off(next, place, now)
+            const off = this.off(next, place, now) / Math.max(1, place.speed)
             const jump = next.paused && place.paused ? Math.abs(off) > JUMP_PAUSED : off > JUMP_AHEAD || off < -JUMP_BACK
             const changed = next.paused !== place.paused || next.loop !== place.loop || next.sound !== place.sound
             const due = next.sound && !next.paused && now - place.told >= TELL_EVERY_MS
             // it has come to where another number is already
             const same = jump || next.paused !== place.paused || next.loop !== place.loop ? this.find(place.path, next, now, this.numbersBeside(id)) : undefined
             if (same !== undefined) {
-                for (const s of this.shown) if (s.video === id) (s.video = same), split.add(s.output)
+                for (const s of this.shown) if (s.video === id) ((s.video = same), split.add(s.output))
                 continue
             }
             const send = jump ? "jump" : changed || due ? "tell" : "keep"
@@ -119,8 +152,8 @@ export class EngineVideos {
 
     now(video: number, now = Date.now()): VideoClock {
         const p = this.places.get(video)
-        if (!p) return { time: 0, paused: false, loop: true, sound: false }
-        return { time: this.timeOf(p, now), paused: p.paused, loop: p.loop, sound: p.sound }
+        if (!p) return { time: 0, paused: false, loop: true, sound: false, ...engineCourse(undefined) }
+        return { time: this.timeOf(p, now), paused: p.paused, loop: p.loop, sound: p.sound, ...courseOf(p) }
     }
 
     /** a video that runs at this place already, or a new one */
@@ -143,26 +176,27 @@ export class EngineVideos {
     }
 
     private together(a: Place, b: Place, now: number) {
-        if (a.paused !== b.paused || a.loop !== b.loop) return false
-        return Math.abs(this.off(a, b, now)) < (a.paused ? JUMP_PAUSED : SAME_PLACE)
+        if (a.paused !== b.paused || a.loop !== b.loop || !sameCourse(a, b)) return false
+        return Math.abs(this.off(a, b, now)) < (a.paused ? JUMP_PAUSED : SAME_PLACE * Math.max(1, a.speed))
     }
 
     /** how far a is ahead of b; around the end of a loop the shorter way counts */
     private off(a: Place, b: Place, now: number) {
         const off = this.timeOf(a, now) - this.timeOf(b, now)
-        const duration = a.duration || b.duration
-        return a.loop && b.loop && duration ? off - Math.round(off / duration) * duration : off
+        const { length } = round(a.duration ? a : b)
+        return a.loop && b.loop && length > 0 ? off - Math.round(off / length) * length : off
     }
 
     private timeOf(p: Place, now: number) {
-        const time = p.time + (p.paused ? 0 : Math.max(0, now - p.at) / 1000)
-        return p.loop && p.duration ? time % p.duration : time
+        const time = p.time + (p.paused ? 0 : (Math.max(0, now - p.at) / 1000) * p.speed)
+        const { start, end, length } = round(p)
+        return p.loop && length > 0 && time >= end ? start + ((time - end) % length) : time
     }
 
-    private read(path: string, output: string, now: number): Place | null {
+    private read(path: string, output: string, now: number, course: EngineCourse): Place | null {
         const s = this.states[`${path}_${output}`]
         if (!s || s.isFadingOut || s.type === "item") return null
-        return { time: Number(s.currentTime) || 0, at: s.at || now, duration: s.duration || 0, paused: !!s.paused, loop: !!s.loop, sound: !s.muted }
+        return { time: Number(s.currentTime) || 0, at: s.at || now, duration: s.duration || 0, paused: !!s.paused, loop: !!s.loop, sound: !s.muted, ...courseOf(course) }
     }
 
     private clean() {

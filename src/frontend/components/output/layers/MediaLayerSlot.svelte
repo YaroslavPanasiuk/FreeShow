@@ -3,7 +3,7 @@
     import { get } from "svelte/store"
     import { playingVideoState } from "../../../stores"
     import type { MediaStyle } from "../../../../types/Main"
-    import { addMediaSlot, nextSlotId, removeMediaSlot, report, type MediaSlot } from "./mediaLayers"
+    import { addMediaSlot, nextSlotId, removeMediaSlot, report, restyleMediaSlot, type MediaSlot } from "./mediaLayers"
 
     // The capture worker draws the video here; a 1px canvas redrawn per source frame keeps the page painting.
     export let outputId: string
@@ -41,6 +41,8 @@
         // after a fade that starts now has been noticed
         requestAnimationFrame(() => report(outputId))
     }
+
+    $: if (slot && mediaStyle !== (slot.newStyle || slot.mediaStyle)) restyleMediaSlot(slot, mediaStyle)
 
     onMount(() => {
         const state = get(playingVideoState)[`${path}_${outputId}`]

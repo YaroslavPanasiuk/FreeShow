@@ -2,12 +2,12 @@ import { PassThrough } from "node:stream"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { EngineLink } from "./EngineLink"
 
-const CLOCK = { time: 0, paused: false, loop: true, sound: false }
+const CLOCK = { time: 0, paused: false, loop: true, sound: false, speed: 1, from: 0, to: 0, soft: 0 }
 const MAIN = { id: "main", at: [960, 540] as [number, number] }
 const SECOND = { id: "second", at: [2880, 540] as [number, number] }
-const video = (path: string, id = 1, alpha = 1) => [{ id, video: id + 10, path, alpha, fit: "contain" as const }]
+const video = (path: string, id = 1, alpha = 1) => [{ id, video: id + 10, path, alpha, look: {} }]
 /** as the engine gets it */
-const scene = (output: string, path: string, at = 5, more = {}) => ({ type: "scene", output, at, fill: [0, 0, 0], layers: [{ id: 1, video: 11, alpha: 1, fit: "contain" }], videos: [{ id: 11, path, ...CLOCK }], ...more })
+const scene = (output: string, path: string, at = 5, more = {}) => ({ type: "scene", output, at, fill: [0, 0, 0], layers: [{ id: 1, video: 11, alpha: 1 }], videos: [{ id: 11, path, ...CLOCK }], ...more })
 
 /** a stand-in for the engine: a pipe that is open only while the program runs */
 function setup({ alreadyRunning = false, starts = true, answers = true, clockOf = (_id: number) => CLOCK, outputs = [MAIN] } = {}) {
@@ -19,7 +19,15 @@ function setup({ alreadyRunning = false, starts = true, answers = true, clockOf 
     const io = {
         connect() {
             const s: any = new PassThrough()
-            s.write = (line: string) => (sent.push(...line.trim().split("\n").map((l) => JSON.parse(l))), true)
+            s.write = (line: string) => (
+                sent.push(
+                    ...line
+                        .trim()
+                        .split("\n")
+                        .map((l) => JSON.parse(l))
+                ),
+                true
+            )
             s.end = () => s
             const open = up && answers
             queueMicrotask(() => {
@@ -60,11 +68,7 @@ describe("EngineLink", () => {
         t.link.setScene("main", video("C:/a.mp4"), [1, 2, 3], 5)
         await wait(150)
         expect(t.io.launch).toHaveBeenCalledTimes(1)
-        expect(t.sent).toEqual([
-            { type: "hello", v: 2 },
-            { type: "outputs", outputs: [MAIN] },
-            scene("main", "C:/a.mp4", 5, { fill: [1, 2, 3] })
-        ])
+        expect(t.sent).toEqual([{ type: "hello", v: 2 }, { type: "outputs", outputs: [MAIN] }, scene("main", "C:/a.mp4", 5, { fill: [1, 2, 3] })])
         expect(t.events.connected).toHaveBeenCalledTimes(1)
     })
 
@@ -275,8 +279,21 @@ describe("EngineLink", () => {
         t.link.setScene("main", [...video("C:/a.mp4"), ...video("C:/b.mp4", 2, 0)], [0, 0, 0], 5)
         await wait(10)
         t.sent.length = 0
-        t.link.setAlpha("main", 20, [[1, 0.9], [2, 0.1]])
-        expect(t.sent).toEqual([{ type: "alpha", output: "main", at: 20, values: [[1, 0.9], [2, 0.1]] }])
+        t.link.setAlpha("main", 20, [
+            [1, 0.9],
+            [2, 0.1]
+        ])
+        expect(t.sent).toEqual([
+            {
+                type: "alpha",
+                output: "main",
+                at: 20,
+                values: [
+                    [1, 0.9],
+                    [2, 0.1]
+                ]
+            }
+        ])
         Object.defineProperty(t.socket(), "writableNeedDrain", { value: true, configurable: true })
         for (let i = 3; i < 9; i++) t.link.setAlpha("main", i * 10, [[2, i / 10]])
         expect(t.sent).toHaveLength(1)
@@ -297,7 +314,7 @@ describe("EngineLink", () => {
         t.sent.length = 0
         t.crash()
         await wait(250)
-        expect(t.sent[2]).toEqual(scene("main", "C:/a.mp4", 30, { layers: [{ id: 1, video: 11, alpha: 0.4, fit: "contain" }], videos: [{ id: 11, path: "C:/a.mp4", ...CLOCK, time: 7, paused: true }] }))
+        expect(t.sent[2]).toEqual(scene("main", "C:/a.mp4", 30, { layers: [{ id: 1, video: 11, alpha: 0.4 }], videos: [{ id: 11, path: "C:/a.mp4", ...CLOCK, time: 7, paused: true }] }))
     })
 
     it("tells every new engine which outputs need finished pictures", async () => {
@@ -374,13 +391,17 @@ describe("EngineLink", () => {
             expect(t.sent.length).toBe(before + 1)
         })
 
-        it("tells about a new number or fit of the same video", async () => {
+        it("tells about a new number or look of the same video", async () => {
             const t = await two()
             const [layer] = video("C:/a.mp4")
             t.link.setScene("main", [layer], [0, 0, 0], 5)
             t.link.setScene("main", [{ ...layer, video: 12 }], [0, 0, 0], 5)
-            t.link.setScene("main", [{ ...layer, video: 12, fit: "cover" }], [0, 0, 0], 5)
-            expect(t.sent.filter((m) => m.type === "scene").map((m) => [m.layers[0].video, m.layers[0].fit, m.videos[0].id])).toEqual([[11, "contain", 11], [12, "contain", 12], [12, "cover", 12]])
+            t.link.setScene("main", [{ ...layer, video: 12, look: { fit: "cover", flip: [true, false] } }], [0, 0, 0], 5)
+            expect(t.sent.filter((m) => m.type === "scene").map((m) => [m.layers[0], m.videos[0].id])).toEqual([
+                [{ id: 1, video: 11, alpha: 1 }, 11],
+                [{ id: 1, video: 12, alpha: 1 }, 12],
+                [{ id: 1, video: 12, alpha: 1, fit: "cover", flip: [true, false] }, 12]
+            ])
             // the same video in two layers is named once
             t.link.setScene("main", [layer, { ...layer, id: 2 }], [0, 0, 0], 5)
             expect(t.sent.at(-1).videos).toHaveLength(1)
@@ -391,7 +412,7 @@ describe("EngineLink", () => {
             t.link.setScene("main", video("C:/a.mp4"), [0, 0, 0], 5)
             t.link.setAlpha("main", 40, [[1, 0.3]])
             t.link.setNumbers("main", new Map([[1, 19]]))
-            expect(t.sent.at(-1)).toEqual(scene("main", "C:/a.mp4", 40, { layers: [{ id: 1, video: 19, alpha: 0.3, fit: "contain" }], videos: [{ id: 19, path: "C:/a.mp4", ...CLOCK }] }))
+            expect(t.sent.at(-1)).toEqual(scene("main", "C:/a.mp4", 40, { layers: [{ id: 1, video: 19, alpha: 0.3 }], videos: [{ id: 19, path: "C:/a.mp4", ...CLOCK }] }))
             t.link.setNumbers("nobody", new Map([[1, 20]]))
             expect(t.sent.at(-1).videos[0].id).toBe(19)
         })
@@ -403,7 +424,11 @@ describe("EngineLink", () => {
             const other = t.texture()
             t.link.sendText("second", other, "a", 1, 1)
             const texts = () => t.sent.filter((m) => m.type === "text").map((m) => [m.output, m.handle])
-            expect(texts()).toEqual([["main", "1"], ["main", "2"], ["second", "a"]])
+            expect(texts()).toEqual([
+                ["main", "1"],
+                ["main", "2"],
+                ["second", "a"]
+            ])
             t.answer({ type: "textDone", output: "second", seq: t.sent.at(-1).seq })
             expect(other.release).toHaveBeenCalledTimes(1)
             expect(texts()).toHaveLength(3)
@@ -434,7 +459,10 @@ describe("EngineLink", () => {
             t.link.setAlpha("main", 20, [[1, 0.4]])
             expect(t.sent).toEqual([])
             t.socket().emit("drain")
-            expect(t.sent).toEqual([{ type: "alpha", output: "main", at: 20, values: [[1, 0.4]] }, { type: "alpha", output: "second", at: 11, values: [[1, 0.6]] }])
+            expect(t.sent).toEqual([
+                { type: "alpha", output: "main", at: 20, values: [[1, 0.4]] },
+                { type: "alpha", output: "second", at: 11, values: [[1, 0.6]] }
+            ])
         })
 
         it("one that hands back stays on screen while the other goes on", async () => {

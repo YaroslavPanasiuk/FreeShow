@@ -8,7 +8,7 @@ import { SenderThread } from "../../capture/SenderThread"
 import { NdiSender } from "../../ndi/NdiSender"
 import { OutputHelper } from "../OutputHelper"
 import { ENGINE_PROGRAM, EngineHost, logEngine } from "./EngineHost"
-import type { EngineFit } from "./EngineLink"
+import { engineLook } from "./EngineLook"
 import { EnginePictures } from "./EnginePictures"
 import { engineCanServe, engineStreams, follows, ownPictures, type Served } from "./EngineStreams"
 import { EngineVideos, type VideoLayer } from "./EngineVideos"
@@ -44,6 +44,7 @@ export class Engine {
     // hidden NDI outputs that get their pictures from an engine output, until their own page is complete again
     private static fed = new Map<string, string>()
     private static sending = ""
+    private static noted = new Set<string>()
     private static alive: NodeJS.Timeout | null = null
     private static looking: NodeJS.Timeout | null = null
 
@@ -133,8 +134,15 @@ export class Engine {
     private static shareOut() {
         if (this.gaveUp) return // all of them are leaving
         const [screens, hidden] = [true, false].map((s) => [...this.outputs.values()].filter((o) => !!o.display === s))
-        const all = OutputHelper.getKeys().filter((id) => !this.refused.has(id)).map((id) => this.served(id))
-        const own = ownPictures(all, screens, (a, b) => RenderGroups.sameLook(a, b), hidden.map((o) => o.id))
+        const all = OutputHelper.getKeys()
+            .filter((id) => !this.refused.has(id))
+            .map((id) => this.served(id))
+        const own = ownPictures(
+            all,
+            screens,
+            (a, b) => RenderGroups.sameLook(a, b),
+            hidden.map((o) => o.id)
+        )
         for (const { id, size, fps } of hidden) {
             const now = this.served(id).size
             // another size or rate is another output for the engine
@@ -283,27 +291,28 @@ export class Engine {
     static scene(outputId: string, layers: Layer[], fill: number[], at: number) {
         const entry = this.outputs.get(outputId)
         if (!entry) return
-        for (const { path: file, mediaStyle: style = {} } of layers) {
-            const moved = style.fitPosition && style.fitPosition !== "center"
-            if (style.filter || style.flipped || style.flippedY || moved || style.fit === "blur" || (style.speed && Number(style.speed) !== 1)) logEngine(`shown without its settings: ${path.basename(file)}`)
-        }
+        const pixels = entry.display ? entry.size.width / entry.display.bounds.width : 1
+        const looks = layers.map((l) => {
+            const { look, unknown } = engineLook(l.mediaStyle, pixels, l.around)
+            const note = `shown without ${unknown.join(", ")}: ${path.basename(l.path)}`
+            if (unknown.length && !this.noted.has(note)) logEngine(note)
+            if (unknown.length) this.noted.add(note)
+            return look
+        })
         entry.sceneKnown = true
         entry.files = layers.map((l) => l.path)
         this.pictures.setVideos(outputId, entry.files)
         const numbered = this.videos.layers(outputId, layers)
         this.host.link?.setScene(
             outputId,
-            numbered.map((l) => ({ id: l.id, video: l.video, path: l.path, alpha: l.alpha, fit: this.fit(l.mediaStyle?.fit) })),
+            numbered.map((l, i) => ({ id: l.id, video: l.video, path: l.path, alpha: l.alpha, look: looks[i] })),
             fill,
             at
         )
+        for (const id of this.videos.takeChanged()) this.host.link?.setClock(id, this.videos.now(id), false)
         // the window's page may have been loaded since
         if (entry.shown) this.tellWindow(entry)
         OutputLifecycle.updateRenderBackground(outputId)
-    }
-
-    private static fit(fit: unknown): EngineFit {
-        return fit === "cover" || fit === "fill" ? fit : "contain"
     }
 
     static text(outputId: string, texture: { release: () => void }, handle: Buffer | null, width: number, height: number) {

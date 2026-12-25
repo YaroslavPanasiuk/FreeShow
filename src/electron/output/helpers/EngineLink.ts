@@ -1,4 +1,5 @@
 import type { Duplex } from "node:stream"
+import type { EngineLook } from "./EngineLook"
 import type { EngineStream } from "./EngineStreams"
 import type { VideoClock } from "./EngineVideos"
 
@@ -29,9 +30,8 @@ export interface EngineEvents {
 }
 /** the screen with this pixel, or a picture without a screen */
 export type EngineOutput = { id: string; at: [number, number] } | { id: string; size: [number, number]; fps: number }
-export type EngineFit = "contain" | "cover" | "fill"
 /** layers are bottom to top; video: its number (EngineVideos.ts) */
-export type EngineLayer = { id: number; video: number; path: string; alpha: number; fit: EngineFit }
+export type EngineLayer = { id: number; video: number; path: string; alpha: number; look: EngineLook }
 
 export interface EngineTexture {
     release(): void
@@ -112,7 +112,7 @@ export class EngineLink {
     setScene(id: string, layers: EngineLayer[], fill: number[], at: number) {
         const entry = this.active(id)
         if (!entry) return
-        const key = JSON.stringify([layers.map((l) => [l.id, l.video, l.path, l.alpha, l.fit]), fill])
+        const key = JSON.stringify([layers.map((l) => [l.id, l.video, l.path, l.alpha, l.look]), fill])
         if (key === entry.scene?.key) return
         entry.scene = { key, layers, fill, at }
         entry.alpha = ""
@@ -209,7 +209,7 @@ export class EngineLink {
         if (!scene) return
         const { layers, fill, at } = scene
         const videos = [...new Map(layers.map((l) => [l.video, l.path]))].map(([id, path]) => ({ id, path, ...this.clockOf(id) }))
-        this.write(JSON.stringify({ type: "scene", output: output.id, at, fill, layers: layers.map(({ id, video, alpha, fit }) => ({ id, video, alpha, fit })), videos }))
+        this.write(JSON.stringify({ type: "scene", output: output.id, at, fill, layers: layers.map(({ id, video, alpha, look }) => ({ id, video, alpha, ...look })), videos }))
     }
 
     private write(line: string) {
@@ -265,11 +265,11 @@ export class EngineLink {
     private launch(): boolean {
         const now = Date.now()
         this.starts = this.starts.filter((t) => now - t < STARTS_WINDOW_MS)
-        if (this.starts.length >= STARTS_ALLOWED) return this.fail("it stopped twice within a minute"), false
+        if (this.starts.length >= STARTS_ALLOWED) return (this.fail("it stopped twice within a minute"), false)
         this.starts.push(now)
         this.lostAt = now
         this.running = true
-        if (!this.io.launch()) return this.fail("it could not be started"), false
+        if (!this.io.launch()) return (this.fail("it could not be started"), false)
         return true
     }
 

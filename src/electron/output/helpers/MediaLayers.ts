@@ -13,7 +13,7 @@ import { SharedFrames } from "./SharedFrames"
 
 // One hidden media window per shared background video, composited under each output page by the capture worker.
 
-type Layer = { id: number; path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; leaving?: boolean; alpha: number }
+type Layer = { id: number; path: string; mediaStyle: MediaStyle; startAt: number; clock?: number | null; leaving?: boolean; around?: string; alpha: number }
 type Spec = { outputId: string; path: string; mediaStyle: MediaStyle; startAt: number; width: number; height: number; clock: number | null }
 type Source = { key: string; base: string; win: BrowserWindow; spec: Spec; members: Set<string>; held: Map<number, any>; frames: number; painted: number; size: string; ready: boolean }
 

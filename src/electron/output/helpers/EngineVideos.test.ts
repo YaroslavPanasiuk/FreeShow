@@ -5,6 +5,7 @@ const A = "C:/a.mp4"
 const state = (currentTime: number, at: number, more = {}) => ({ currentTime, at, duration: 8, paused: false, loop: true, muted: true, type: "background", ...more })
 const on = (outputId: string, s: any, path = A) => ({ [`${path}_${outputId}`]: s })
 const LAYER = [{ id: 1, path: A }]
+const PLAIN = { speed: 1, from: 0, to: 0, soft: 0 }
 
 /** FreeShow's states every 100 ms; returns the messages other than "keep" */
 function run(videos: EngineVideos, from: number, count: number, time: (i: number) => number, more = {}) {
@@ -22,8 +23,8 @@ describe("EngineVideos, one output", () => {
     }
 
     it("tells a new video where FreeShow is at this moment", () => {
-        expect(start().clock).toEqual({ time: 2.05, paused: false, loop: true, sound: false })
-        expect(start({ paused: true, loop: false, muted: false }).clock).toEqual({ time: 2, paused: true, loop: false, sound: true })
+        expect(start().clock).toEqual({ time: 2.05, paused: false, loop: true, sound: false, ...PLAIN })
+        expect(start({ paused: true, loop: false, muted: false }).clock).toEqual({ time: 2, paused: true, loop: false, sound: true, ...PLAIN })
         // close to the end of a loop
         const videos = new EngineVideos()
         videos.update(on("main", state(7.98, 1000)), 1000)
@@ -47,7 +48,7 @@ describe("EngineVideos, one output", () => {
 
     it("sends pausing, going on and the loop at once, without a jump", () => {
         const { videos, n } = start()
-        expect(run(videos, 1100, 1, () => 2.1, { paused: true })).toEqual([{ id: n, time: 2.1, paused: true, loop: true, sound: false, send: "tell" }])
+        expect(run(videos, 1100, 1, () => 2.1, { paused: true })).toEqual([{ id: n, time: 2.1, paused: true, loop: true, sound: false, ...PLAIN, send: "tell" }])
         expect(run(videos, 1200, 100, () => 2.1, { paused: true })).toEqual([])
         expect(run(videos, 11200, 1, () => 2.1)).toMatchObject([{ paused: false, send: "tell" }])
         expect(run(videos, 11300, 1, () => 2.2, { loop: false })).toMatchObject([{ loop: false, send: "tell" }])
@@ -57,8 +58,69 @@ describe("EngineVideos, one output", () => {
         const { videos } = start()
         expect(run(videos, 1100, 3, (i) => 5 + i * 0.1)).toMatchObject([{ time: 5.002, send: "jump" }])
         expect(run(videos, 1400, 3, (i) => 1 + i * 0.1)).toMatchObject([{ time: 1.002, send: "jump" }])
-        // a video trimmed at both ends starts again
-        expect(run(videos, 1700, 60, (i) => 1.3 + ((i * 0.1) % 4))).toHaveLength(1)
+    })
+
+    describe("with FreeShow's settings", () => {
+        const styled = (mediaStyle: any, time = 2, more = {}) => {
+            const videos = new EngineVideos()
+            videos.update(on("main", state(time, 1000, more)), 1000)
+            const n = videos.layers("main", [{ id: 1, path: A, mediaStyle }], 1000)[0].video
+            return { videos, n }
+        }
+
+        it("tells speed, start, end and soft loop", () => {
+            const { videos, n } = styled({ speed: "2", fromTime: 1, toTime: 6, softLoop: 0.5 })
+            expect(videos.now(n, 1500)).toEqual({ time: 3, paused: false, loop: true, sound: false, speed: 2, from: 1, to: 6, soft: 0.5 })
+        })
+
+        it("sends nothing while a trimmed loop goes round", () => {
+            const { videos, n } = styled({ fromTime: 1, toTime: 5 })
+            expect(run(videos, 1100, 200, (i) => 1 + ((1.1 + i * 0.1) % 4))).toEqual([])
+            expect(videos.now(n, 21_050).time).toBeGreaterThanOrEqual(1)
+            expect(videos.now(n, 21_050).time).toBeLessThan(5)
+        })
+
+        it("sends nothing while a fast video or a soft loop goes round", () => {
+            const fast = styled({ speed: "4" })
+            expect(run(fast.videos, 1100, 200, (i) => (2.4 + i * 0.4) % 8)).toEqual([])
+            // the first second has been seen when the loop starts again
+            const soft = styled({ softLoop: 1 })
+            expect(run(soft.videos, 1100, 200, (i) => (2.1 + i * 0.1 < 8 ? 2.1 + i * 0.1 : 1 + ((2.1 + i * 0.1 - 8) % 7)))).toEqual([])
+        })
+
+        it("still notices a jump", () => {
+            const { videos } = styled({ speed: "2", fromTime: 1, toTime: 7 })
+            expect(run(videos, 1100, 5, (i) => 5 + i * 0.2)).toMatchObject([{ time: 5.004, send: "jump" }])
+        })
+
+        it("a start behind the end of the file does not count", () => {
+            const { videos, n } = styled({ fromTime: 20 })
+            expect(videos.now(n, 8000).time).toBeCloseTo(1)
+        })
+
+        it("names a video whose settings were changed once, from where it is", () => {
+            const { videos, n } = styled({ speed: "1" })
+            expect(videos.takeChanged()).toEqual([])
+            const again = (mediaStyle: any, now: number) => videos.layers("main", [{ id: 1, path: A, mediaStyle }], now)[0].video
+            expect(again({ speed: "2" }, 2000)).toBe(n)
+            expect(videos.takeChanged()).toEqual([n])
+            expect(videos.takeChanged()).toEqual([])
+            expect(videos.now(n, 3000)).toMatchObject({ time: 5, speed: 2 })
+            again({ speed: "2", filter: "invert(1)" }, 3000)
+            expect(videos.takeChanged()).toEqual([])
+            // also while it is paused, when FreeShow says nothing about it
+            const p = styled({}, 2, { paused: true })
+            p.videos.layers("main", [{ id: 1, path: A, mediaStyle: { softLoop: 1 } }], 5000)
+            expect(p.videos.takeChanged()).toEqual([p.n])
+            expect(p.videos.now(p.n, 6000)).toMatchObject({ time: 2, soft: 1, paused: true })
+        })
+
+        it("a changed number that has ended meanwhile is not named", () => {
+            const { videos } = styled({})
+            videos.layers("main", [{ id: 1, path: A, mediaStyle: { speed: "2" } }], 2000)
+            videos.layers("main", [], 2100)
+            expect(videos.takeChanged()).toEqual([])
+        })
     })
 
     it("follows the slider in a paused video", () => {
@@ -139,6 +201,10 @@ describe("EngineVideos, several outputs", () => {
         expect(second({ loop: false })).toBe(false)
         expect(second({ paused: true })).toBe(false)
         expect(second({}, 2, "C:/b.mp4")).toBe(false)
+        // the same file with other settings
+        const videos = new EngineVideos()
+        const slow = number(videos, "main", 1000, [{ id: 1, path: A, mediaStyle: { speed: "0.5" } }])
+        expect(number(videos, "second", 1000)).not.toBe(slow)
         // sound on one of them is no reason
         expect(second({ muted: false })).toBe(true)
     })
@@ -153,7 +219,7 @@ describe("EngineVideos, several outputs", () => {
     it("a pause or jump of both is sent once", () => {
         const { videos, n } = start()
         const paused = videos.update(both(state(2.1, 1100, { paused: true })), 1100)
-        expect(paused).toEqual({ news: [{ id: n, time: 2.1, paused: true, loop: true, sound: false, send: "tell" }], split: [] })
+        expect(paused).toEqual({ news: [{ id: n, time: 2.1, paused: true, loop: true, sound: false, ...PLAIN, send: "tell" }], split: [] })
         const jumped = videos.update(both(state(6, 1200)), 1200)
         expect(jumped.news).toMatchObject([{ id: n, time: 6, send: "jump" }])
     })
@@ -214,7 +280,7 @@ describe("EngineVideos, several outputs", () => {
     it("sound is on when one output is heard, and that one gives the time", () => {
         const { videos, n } = start()
         const { news } = videos.update(both(state(2.1, 1100), state(2.3, 1100, { muted: false })), 1100)
-        expect(news).toEqual([{ id: n, time: 2.3, paused: false, loop: true, sound: true, send: "tell" }])
+        expect(news).toEqual([{ id: n, time: 2.3, paused: false, loop: true, sound: true, ...PLAIN, send: "tell" }])
     })
 
     it("a video that fades out on one output goes on with the other", () => {
@@ -227,7 +293,17 @@ describe("EngineVideos, several outputs", () => {
 
     it("a crossfade that starts at slightly different moments uses two numbers", () => {
         const { videos, n } = start()
-        const fade = (id: string, now: number) => videos.layers(id, [{ ...LAYER[0], leaving: true }, { id: 7, path: "C:/b.mp4" }], now).map((l) => l.video)
+        const fade = (id: string, now: number) =>
+            videos
+                .layers(
+                    id,
+                    [
+                        { ...LAYER[0], leaving: true },
+                        { id: 7, path: "C:/b.mp4" }
+                    ],
+                    now
+                )
+                .map((l) => l.video)
         const first = fade("main", 1100)
         expect(first[0]).toBe(n)
         expect(fade("second", 1160)).toEqual(first)
