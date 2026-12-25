@@ -85,6 +85,29 @@ int main(int argc, char** argv) {
         auto a = t.at(*d, 960, 540);
         CHECK(near3(a, l.rgb, 4), "%s: engine %d %d %d, Chromium %d %d %d", l.name, a[0], a[1], a[2], l.rgb[0], l.rgb[1], l.rgb[2]);
     }
+    // 10 bits: eight fields side by side, again as Chromium shows them. Only for the small one without a label the colours it was made
+    // from are expected: Chromium takes it for HD, unlike the same with 8 bits, and shows red as 192, 41, 36.
+    const struct { const char* name; std::array<int, 3> rgb[8]; } deep[] = {
+        {"ten_709", {{197, 28, 37}, {29, 178, 58}, {39, 58, 208}, {127, 128, 126}, {10, 11, 10}, {237, 238, 237}, {226, 197, 28}, {28, 197, 217}}},
+        {"ten_full", {{198, 28, 37}, {29, 178, 59}, {39, 58, 209}, {127, 128, 127}, {10, 11, 10}, {238, 239, 237}, {227, 198, 28}, {28, 198, 217}}},
+        {"ten_601", {{200, 30, 40}, {30, 180, 60}, {40, 60, 210}, {128, 128, 128}, {12, 12, 12}, {240, 240, 240}, {230, 200, 30}, {30, 200, 220}}},
+        {"ten_vp9", {{197, 28, 37}, {29, 178, 58}, {39, 58, 208}, {127, 128, 126}, {10, 11, 10}, {237, 238, 237}, {226, 197, 28}, {28, 197, 217}}},
+    };
+    for (auto& v : deep) {
+        auto c = Decoder::open(*d, wide(std::string(argv[3]) + "/" + v.name + ".mp4"), error);
+        if (!c && std::string(v.name) == "ten_vp9" && error.find("not supported by the graphics card") != std::string::npos) {
+            std::printf("  %s\n", error.c_str());
+            continue;
+        }
+        auto g = c ? c->waitFor(5, 5000) : nullptr;
+        CHECK(g, "%s: %s", v.name, c ? c->stats().error.c_str() : error.c_str());
+        if (!g) continue;
+        r->draw(t.view.Get(), 1920, 1080, {{g.get(), 1, Fit::Fill}}, nullptr, {0, 0, 0});
+        for (int i = 0; i < 8; i++) {
+            auto a = t.at(*d, 120 + i * 240, 540);
+            CHECK(near3(a, v.rgb[i], 4), "%s, field %d: engine %d %d %d instead of %d %d %d", v.name, i, a[0], a[1], a[2], v.rgb[i][0], v.rgb[i][1], v.rgb[i][2]);
+        }
+    }
     std::printf(failures ? "colour: %d failures\n" : "colour: all passed\n", failures);
     return failures ? 1 : 0;
 }

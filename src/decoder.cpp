@@ -174,7 +174,8 @@ struct Decoder::Impl {
     bool stuck() const { return queue.size() < QUEUE && !counters.ended && !reader->waiting() && GetTickCount64() - worked > STUCK_MS; }
     bool openSharing(std::string& error);
     std::shared_ptr<SharedFrame> takeTexture();
-    HRESULT createTexture(SharedFrame& f, UINT width, UINT height);
+    bool cardDecodes(AVCodecID id, int width, int height);
+    HRESULT createTexture(SharedFrame& f, UINT width, UINT height, bool deep);
     bool publish();
     void fail(const std::string& why) {
         if (own && own->lost()) return; // not the video's fault
@@ -198,6 +199,19 @@ bool Decoder::Impl::openSharing(std::string& error) {
     return true;
 }
 
+// 10 bits: old cards decode only 8, and only for some kinds of video
+bool Decoder::Impl::cardDecodes(AVCodecID id, int width, int height) {
+    const GUID* profile = id == AV_CODEC_ID_HEVC ? &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10 : id == AV_CODEC_ID_VP9 ? &D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2 : id == AV_CODEC_ID_AV1 ? &D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0 : nullptr;
+    ComPtr<ID3D11VideoDevice> video;
+    BOOL can = FALSE;
+    if (!profile || FAILED(own->d3d.As(&video)) || FAILED(video->CheckVideoDecoderFormat(profile, DXGI_FORMAT_P010, &can)) || !can) return false;
+    const D3D11_VIDEO_DECODER_DESC desc{*profile, (UINT)width, (UINT)height, DXGI_FORMAT_P010};
+    UINT ways = 0;
+    if (FAILED(video->GetVideoDecoderConfigCount(&desc, &ways)) || !ways) return false; // too large
+    SharedFrame trial;
+    return SUCCEEDED(createTexture(trial, (width + 1) & ~1, (height + 1) & ~1, true));
+}
+
 bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     reader = Reader::open(path, error);
     if (!reader) return false;
@@ -219,7 +233,10 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
 
     const auto pixels = (AVPixelFormat)s->codecpar->format;
     const char* pixelName = av_get_pix_fmt_name(pixels);
-    if (pixels != AV_PIX_FMT_YUV420P && pixels != AV_PIX_FMT_YUVJ420P && pixels != AV_PIX_FMT_NV12)
+    const bool deep = pixels == AV_PIX_FMT_YUV420P10LE || pixels == AV_PIX_FMT_P010LE;
+    // Chromium knows how to show HDR on a normal screen
+    if (s->codecpar->color_trc == AVCOL_TRC_SMPTE2084 || s->codecpar->color_trc == AVCOL_TRC_ARIB_STD_B67) return error = "video format not supported: HDR", false;
+    if (!deep && pixels != AV_PIX_FMT_YUV420P && pixels != AV_PIX_FMT_YUVJ420P && pixels != AV_PIX_FMT_NV12)
         return error = std::string("video format not supported: ") + decoder->name + " " + (pixelName ? pixelName : "unknown"), false;
     bool onCard = false;
     for (int i = 0; const AVCodecHWConfig* c = avcodec_get_hw_config(decoder, i); i++)
@@ -227,6 +244,7 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     if (!onCard) return error = std::string("video format not supported by the graphics card: ") + decoder->name, false;
 
     if (!openSharing(error)) return false;
+    if (deep && !cardDecodes(s->codecpar->codec_id, s->codecpar->width, s->codecpar->height)) return error = std::string("video format not supported by the graphics card: 10-bit ") + decoder->name, false;
     hw = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
     if (!hw) return error = "out of memory", false;
     auto* d3d = (AVD3D11VADeviceContext*)((AVHWDeviceContext*)hw->data)->hwctx;
@@ -278,12 +296,12 @@ std::shared_ptr<SharedFrame> Decoder::Impl::takeTexture() {
     return pool.emplace_back(std::make_shared<SharedFrame>());
 }
 
-HRESULT Decoder::Impl::createTexture(SharedFrame& f, UINT width, UINT height) {
-    D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE};
-    D3D11_SHADER_RESOURCE_VIEW_DESC y{DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
+HRESULT Decoder::Impl::createTexture(SharedFrame& f, UINT width, UINT height, bool deep) {
+    D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, deep ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC y{deep ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
     y.Texture2D.MipLevels = 1;
     D3D11_SHADER_RESOURCE_VIEW_DESC uv = y;
-    uv.Format = DXGI_FORMAT_R8G8_UNORM;
+    uv.Format = deep ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
     ComPtr<IDXGIResource1> shared;
     HANDLE h = nullptr;
     HRESULT hr = own->d3d->CreateTexture2D(&desc, nullptr, f.decoderSide.ReleaseAndGetAddressOf());
@@ -304,10 +322,11 @@ bool Decoder::Impl::publish() {
 
     D3D11_TEXTURE2D_DESC from, have{};
     source->GetDesc(&from);
-    if (from.Format != DXGI_FORMAT_NV12) return fail("video format not supported: not 8-bit 4:2:0"), false;
+    if (from.Format != DXGI_FORMAT_NV12 && from.Format != DXGI_FORMAT_P010) return fail("video format not supported: not 4:2:0 with 8 or 10 bits"), false;
+    const bool deep = from.Format == DXGI_FORMAT_P010;
     if (out->decoderSide) out->decoderSide->GetDesc(&have);
-    if (have.Width != from.Width || have.Height != from.Height) {
-        const HRESULT hr = createTexture(*out, from.Width, from.Height);
+    if (have.Width != from.Width || have.Height != from.Height || have.Format != from.Format) {
+        const HRESULT hr = createTexture(*out, from.Width, from.Height, deep);
         if (FAILED(hr)) return fail("no memory for a video frame: " + hresultText(hr)), false;
     }
     {
@@ -320,6 +339,7 @@ bool Decoder::Impl::publish() {
     out->width = frame->width;
     out->height = frame->height;
     out->fullRange = frame->color_range == AVCOL_RANGE_JPEG;
+    out->deep = deep;
     // as Chromium does it, so a clip looks the same in FreeShow's preview: an incomplete label does not count
     const bool labelled = frame->colorspace != AVCOL_SPC_UNSPECIFIED && frame->color_primaries != AVCOL_PRI_UNSPECIFIED && frame->color_trc != AVCOL_TRC_UNSPECIFIED;
     const bool sd = frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M;

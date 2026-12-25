@@ -37,8 +37,10 @@ void take(LayerConstants& k, const std::vector<ColourStep>& colours, double alph
 
 void colourMatrix(const VideoFrame& v, float out[3][4]) {
     const double kr = v.matrix == Matrix::BT709 ? 0.2126 : 0.299, kb = v.matrix == Matrix::BT709 ? 0.0722 : 0.114, kg = 1 - kr - kb;
-    const double yScale = v.fullRange ? 1 : 255.0 / 219, cScale = v.fullRange ? 1 : 255.0 / 224;
-    const double yZero = v.fullRange ? 0 : 16.0 / 255, cZero = 128.0 / 255;
+    // what the shader reads for one step of 8-bit video; its limits are the same for 10 bits, only four times finer
+    const double unit = v.deep ? 4 * 64 / 65535.0 : 1 / 255.0, most = v.deep ? 1023 / 4.0 : 255;
+    const double yScale = 1 / unit / (v.fullRange ? most : 219), cScale = 1 / unit / (v.fullRange ? most : 224);
+    const double yZero = v.fullRange ? 0 : 16 * unit, cZero = 128 * unit;
     const double factors[3][2] = {{0, 2 * (1 - kr)}, {-2 * (1 - kb) * kb / kg, -2 * (1 - kr) * kr / kg}, {2 * (1 - kb), 0}};
     for (int i = 0; i < 3; i++) {
         const double cb = factors[i][0] * cScale, cr = factors[i][1] * cScale;

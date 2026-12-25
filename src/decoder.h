@@ -8,13 +8,14 @@
 enum class Matrix { BT601, BT709 };
 
 struct VideoFrame {
-    ComPtr<ID3D11Texture2D> nv12;
+    ComPtr<ID3D11Texture2D> nv12; // or P010, when deep
     ComPtr<ID3D11ShaderResourceView> luma, chroma;
     int width = 0, height = 0; // the texture can be a little larger than the picture
     int64_t index = 0;         // keeps counting over loops, starts again with 0 after a jump
     double time = 0;           // seconds since the start of the clip
     Matrix matrix = Matrix::BT709;
     bool fullRange = false;
+    bool deep = false; // 10 bits, in the upper part of 16
 };
 
 struct ClipInfo {

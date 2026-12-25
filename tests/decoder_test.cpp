@@ -165,6 +165,9 @@ int main(int argc, char** argv) {
     refuses(*d, temp / "missing.mp4", "cannot open");
     refuses(*d, text, "cannot open");
     refuses(*d, clips / "prores4444_1080p50_alpha.mov", "prores");
+    // FreeShow does these better or the card cannot do them; FreeShow remembers these words, so that it does not ask again
+    const fs::path media = argv[3];
+    for (const char* name : {"hdr_pq", "hdr_hlg", "ten_h264"}) refuses(*d, media / (std::string(name) + ".mp4"), "video format not supported");
     fs::remove_all(temp);
 
     {
