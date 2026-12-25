@@ -2,6 +2,28 @@
 #include <cstdint>
 #include <optional>
 
+// Numbers the refreshes of an output, one after the other, also while its screen is away. All times are seconds since the start of the program.
+class RefreshCount {
+  public:
+    struct Moment {
+        int64_t refresh;
+        double seconds; // when it becomes visible
+    };
+    // the screen says that its refresh with this number comes at this time
+    Moment reported(int64_t number, double when, double now, double hz);
+    // it says nothing
+    Moment estimated(double now, double hz);
+    // there is no screen: the one of now, which can come twice
+    Moment without(double now, double hz);
+    int64_t missed() const { return left; }
+
+  private:
+    Moment take(int64_t steps, double when);
+    int64_t last = 0, theirs = 0, left = 0; // theirs: the screen's own number of the last one
+    double at = 0;                          // when the last one was due
+    bool started = false, known = false;
+};
+
 // How a running video goes on, for others that have to keep step with it.
 struct Beat {
     double fps = 0;   // 0: it stands, or changes at fixed refreshes

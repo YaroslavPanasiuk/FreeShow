@@ -84,6 +84,45 @@ static int64_t together(double fps, double hzA, double hzB, double phase, unsign
     return most;
 }
 
+// The cable of a 50 Hz screen is pulled and put back. For a moment Windows has the window on another screen, whose count is far higher.
+// The numbers have to go on with the time, else a video races ahead and then waits until the time is there.
+static void cablePulled() {
+    RefreshCount count;
+    const double hz = 50;
+    double t = 3.0; // the program runs a while before the output opens
+    double worst = 0, early = 0, uneven = 0;
+    RefreshCount::Moment before{};
+    bool any = false;
+    const auto check = [&](RefreshCount::Moment m, bool twice = false) {
+        worst = std::max(worst, m.seconds - t), early = std::max(early, t - m.seconds);
+        if (any) {
+            uneven = std::max(uneven, std::abs((double)(m.refresh - before.refresh) - (m.seconds - before.seconds) * hz));
+            CHECK(m.refresh > before.refresh || (twice && m.refresh == before.refresh), "%lld after %lld", (long long)m.refresh, (long long)before.refresh);
+        }
+        before = m, any = true;
+    };
+    const auto run = [&](double seconds, double from, double rate) { // a screen whose count is "from" at the time 0
+        for (const double end = t + seconds; t < end; t += 1 / hz) {
+            const double number = std::ceil(from + (t + 0.004) * rate);
+            check(count.reported((int64_t)number, (number - from) / rate, t, hz));
+        }
+    };
+    const auto silent = [&](int pictures) {
+        for (int i = 0; i < pictures; i++, t += 1 / hz) check(count.estimated(t, hz));
+    };
+    silent(3);
+    run(10, 4.2e5, 50);
+    run(1, 11812047, 120.002); // on the other screen
+    for (const double end = t + 22; t < end; t += 0.005) check(count.without(t, hz), true);
+    silent(10);
+    const int64_t first = before.refresh;
+    const double at = before.seconds;
+    run(5, 77, 50); // back, and its count begins again
+    CHECK(worst < 0.1 && early < 0.03, "told %.3f s ahead and %.3f s too early", worst, early);
+    CHECK(uneven < 3, "the numbers are %.0f refreshes away from the time", uneven);
+    CHECK(std::abs((before.refresh - first) - (before.seconds - at) * hz) < 2, "%lld refreshes in %.2f s", (long long)(before.refresh - first), before.seconds - at);
+}
+
 int main() {
     unsigned run = 1;
     for (auto [hzA, hzB] : {std::pair{50.0, 50.0}, {50.0, 49.95}, {50.003, 49.997}, {120.0, 50.0}, {120.0, 60.0}, {60.0, 59.94}, {60.0, 50.0}, {100.0, 50.01}, {144.0, 49.97}})
@@ -149,6 +188,7 @@ int main() {
         for (int r : {0, 1, 2, 5, 6, 7, 1000, 1001}) a += locked.due(r, r / 50.0, {});
         CHECK(a == 8, "after missed refreshes: %d", a);
     }
+    cablePulled();
     std::printf(failures ? "timing: %d failures\n" : "timing: all passed\n", failures);
     return failures ? 1 : 0;
 }

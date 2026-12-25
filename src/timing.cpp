@@ -2,6 +2,41 @@
 #include <algorithm>
 #include <cmath>
 
+RefreshCount::Moment RefreshCount::take(int64_t steps, double when) {
+    if (started) left += steps - 1;
+    started = true;
+    last += steps;
+    return {last, at = when};
+}
+
+RefreshCount::Moment RefreshCount::reported(int64_t number, double when, double now, double hz) {
+    // the refreshes that a covered window misses are not in there, and no picture becomes visible in the past
+    const double past = (now - when) * hz;
+    if (past > 1) number += (int64_t)std::ceil(past), when += std::ceil(past) / hz;
+    // the number counts, unless it does not fit the time: Windows moves a window to another screen when its own goes away
+    const double passed = (when - at) * hz;
+    int64_t steps = number - theirs;
+    if (!known || steps < 1 || std::abs(steps - passed) > 2) steps = std::max<int64_t>(1, std::llround(passed));
+    known = true;
+    theirs = number;
+    return take(steps, when);
+}
+
+RefreshCount::Moment RefreshCount::estimated(double now, double hz) {
+    known = false;
+    const int64_t steps = std::max<int64_t>(1, std::llround((now - at) * hz));
+    return take(steps, std::min(at + steps / hz, now + 3 / hz)); // never far ahead, also when pictures go out faster than the screen shows them
+}
+
+RefreshCount::Moment RefreshCount::without(double now, double hz) {
+    known = false;
+    started = true;
+    const int64_t steps = std::max<int64_t>(0, std::llround((now - at) * hz));
+    last += steps;
+    at += steps / hz;
+    return {last, now};
+}
+
 FrameClock::FrameClock(double clipFps, double refreshHz) : fps(clipFps), hz(refreshHz) {
     const double n = std::round(hz / fps);
     if (n >= 1 && std::abs(hz / fps / n - 1) < 0.005) perFrame = (int64_t)n;

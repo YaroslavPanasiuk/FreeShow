@@ -115,6 +115,8 @@ ID3D11RenderTargetView* Output::hidden() {
 }
 
 void Output::runTimed(Drawing& drawing) {
+    int64_t lastRefresh = 0;
+    bool started = false;
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     for (;;) {
         const int64_t refresh = std::max(lastRefresh + 1, (int64_t)std::ceil(secondsNow() * counters.refreshHz));
@@ -162,7 +164,6 @@ bool Output::show(std::string& error) {
     factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
     chain->SetMaximumFrameLatency(1);
     ready = chain->GetFrameLatencyWaitableObject();
-    baseRefresh = 0;
     return true;
 }
 
@@ -192,37 +193,18 @@ bool Output::screenChanged() const {
 }
 
 // When the next picture will be visible: its refresh number and its time since the start.
-void Output::nextRefresh(int64_t& refresh, double& seconds) {
-    const double period = perSecond() / counters.refreshHz;
+RefreshCount::Moment Output::nextRefresh() {
     DXGI_FRAME_STATISTICS s{};
     UINT handed = 0;
-    int64_t r = 0, when = 0;
     counters.exactTiming = SUCCEEDED(chain->GetFrameStatistics(&s)) && s.SyncQPCTime.QuadPart && s.PresentRefreshCount && SUCCEEDED(chain->GetLastPresentCount(&handed));
+    RefreshCount::Moment m;
     if (counters.exactTiming) {
         // pictures already handed over take one refresh each
-        r = (int64_t)s.PresentRefreshCount + (int64_t)(handed + 1 - s.PresentCount);
-        when = s.SyncQPCTime.QuadPart + (int64_t)((r - (int64_t)s.SyncRefreshCount) * period);
-        // the refreshes that a covered window misses are not in there, and no picture becomes visible in the past
-        const double past = (now() - when) / period;
-        if (past > 1) {
-            const int64_t n = (int64_t)std::ceil(past);
-            r += n;
-            when += (int64_t)(n * period);
-        }
-        if (!baseRefresh) baseRefresh = r - lastRefresh - 1;
-        r -= baseRefresh; // go on counting after the screen came back
-    } else {
-        const int64_t t = now();
-        if (!baseTime) baseTime = t - (int64_t)(lastRefresh * period);
-        r = std::max(lastRefresh + 1, (int64_t)std::llround((t - baseTime) / period));
-        when = baseTime + (int64_t)(r * period);
-    }
-    if (r <= lastRefresh) r = lastRefresh + 1;
-    if (started) counters.missed += r - lastRefresh - 1;
-    started = true;
-    lastRefresh = r;
-    refresh = r;
-    seconds = (when - zero) / perSecond();
+        const int64_t r = (int64_t)s.PresentRefreshCount + (int64_t)(handed + 1 - s.PresentCount);
+        m = count.reported(r, (s.SyncQPCTime.QuadPart - zero) / perSecond() + (r - (int64_t)s.SyncRefreshCount) / counters.refreshHz, secondsNow(), counters.refreshHz);
+    } else m = count.estimated(secondsNow(), counters.refreshHz);
+    counters.missed = count.missed();
+    return m;
 }
 
 void Output::run(Drawing& drawing) {
@@ -245,6 +227,7 @@ void Output::run(Drawing& drawing) {
     ComPtr<ID3D11RenderTargetView> view;
     int64_t checked = now();
     bool first = !window;
+    int64_t drawn = 0; // without a screen
 
     for (bool go = true; go;) {
         MSG msg;
@@ -264,16 +247,14 @@ void Output::run(Drawing& drawing) {
         if (!window) {
             Sleep(5);
             // nobody sees it, but the time goes on and the owner has to notice when to stop
-            const double seconds = secondsNow();
-            const int64_t refresh = std::max(lastRefresh, (int64_t)std::llround(seconds * counters.refreshHz));
-            started = true;
+            const auto [refresh, seconds] = count.without(secondsNow(), counters.refreshHz);
             go = go && drawing.prepare(refresh, seconds);
-            if (go && refresh != lastRefresh && drawing.needed()) {
+            if (go && refresh != drawn && drawing.needed()) {
                 ContextLock g(device);
                 if (auto* target = hidden()) drawing.draw(target, counters.width, counters.height);
                 device.ctx->Flush();
             }
-            lastRefresh = refresh;
+            drawn = refresh;
             std::string ignored;
             if (first && revealed) first = false, show(ignored);
             continue;
@@ -293,9 +274,7 @@ void Output::run(Drawing& drawing) {
             hide();
             continue;
         }
-        int64_t refresh;
-        double seconds;
-        nextRefresh(refresh, seconds);
+        const auto [refresh, seconds] = nextRefresh();
         go = drawing.prepare(refresh, seconds) && go;
         step(counters.prepareMs);
         {

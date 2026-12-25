@@ -1,5 +1,6 @@
 #pragma once
 #include "device.h"
+#include "timing.h"
 #include <string>
 
 struct OutputStats {
@@ -45,7 +46,7 @@ class Output {
     bool show(std::string& error);
     void hide();
     bool screenChanged() const;
-    void nextRefresh(int64_t& refresh, double& seconds);
+    RefreshCount::Moment nextRefresh();
     void runTimed(Drawing& drawing);
     ID3D11RenderTargetView* hidden(); // a place to draw while no screen is there
 
@@ -56,8 +57,8 @@ class Output {
     ComPtr<IDXGISwapChain3> chain;
     HANDLE ready = nullptr;
     OutputStats counters;
-    int64_t lastRefresh = 0, baseRefresh = 0, baseTime = 0;
-    bool started = false, revealed = false, onScreen = false;
+    RefreshCount count;
+    bool revealed = false, onScreen = false;
     const bool timed = false;
     ComPtr<ID3D11Texture2D> hiddenTexture;
     ComPtr<ID3D11RenderTargetView> hiddenView;
