@@ -16,12 +16,12 @@ void Layers::scene(const SceneMsg& s, const std::map<int, std::shared_ptr<Player
         if (known && known->path == path && known->view) {
             known->fade.set(s.at, m.alpha, seconds);
             known->until = 1e18;
-            known->fit = m.fit;
+            known->look = m.look;
             now.push_back(std::move(*known));
             known->view = nullptr;
             // this output goes its own way: the same file at another place
             if (now.back().video != m.video) now.back().video = m.video, now.back().view->turnTo(players.at(m.video));
-        } else now.push_back({m.id, m.video, path, m.fit, Fade(m.alpha), nullptr, 0});
+        } else now.push_back({m.id, m.video, path, m.look, Fade(m.alpha), nullptr, 0});
     }
     // the fade is shown a moment later than reported, so the others stay for that long where they were
     for (size_t i = 0; i < layers.size(); i++) {
@@ -57,7 +57,10 @@ void Layers::alpha(const AlphaMsg& a, double seconds) {
 const std::vector<Drawn>& Layers::frames(int64_t refresh, double seconds, double refreshHz) {
     drawn.clear();
     std::erase_if(layers, [&](const Layer& l) { return l.until <= seconds; });
-    for (Layer& l : layers) drawn.push_back({l.id, l.view->frameFor(refresh, seconds, refreshHz), l.fade.value(seconds), l.view->video() ? l.video : 0, &l.path, l.fit});
+    for (Layer& l : layers) {
+        const Shown& s = l.view->frameFor(refresh, seconds, refreshHz);
+        drawn.push_back({l.id, s.frame, l.fade.value(seconds), l.view->video() ? l.video : 0, &l.path, &l.look, s.over, s.overAlpha});
+    }
     return drawn;
 }
 

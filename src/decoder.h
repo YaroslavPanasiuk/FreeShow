@@ -22,6 +22,7 @@ struct ClipInfo {
     int width = 0, height = 0;
     double fps = 0;
     int64_t frames = 0; // in one loop; an estimate until the first loop has ended
+    double length = 0;  // seconds
 };
 
 struct DecoderStats {
@@ -43,6 +44,8 @@ class Decoder {
         double at = 0;       // seconds
         bool moving = false; // the time went on since then, so aim at where the video should be when the first frame is ready
         Clock::time_point since{};
+        double speed = 1; // of that time
+        double end = 0;   // no frames from this time on, as if the clip ended there; 0 for the end of the clip
     };
     static std::unique_ptr<Decoder> open(Device& device, const std::wstring& path, std::string& error, Start start = {}, bool loop = true);
     ~Decoder();
@@ -54,6 +57,9 @@ class Decoder {
 
     // the next frames are the ones from this time on; of several calls the last one counts
     void seek(double at, bool moving, Clock::time_point since = Clock::now());
+    void seek(const Start& to);
+    // before the first frame after a start or a jump is taken: their numbers begin with this one instead of 0
+    void numberFrom(int64_t first);
     void setLoop(bool on); // switched on after the end, it goes on from the start
 
     ClipInfo info() const;

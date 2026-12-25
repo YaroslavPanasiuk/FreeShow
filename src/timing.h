@@ -49,7 +49,7 @@ class FrameClock {
     // Starts with this frame if that keeps step with the lead; otherwise with the one that is due.
     void startWith(int64_t frame) { first = frame; }
     // when the frame 0 is due, for a clip that starts with this refresh: seconds after it
-    double head() const { return perFrame ? 0 : 0.5 / fps; }
+    double head() const { return perFrame || several ? 0 : 0.5 / fps; }
 
     // the refresh rate is close enough to a whole multiple of the clip rate to count refreshes
     bool locked() const { return perFrame > 0; }
@@ -58,6 +58,7 @@ class FrameClock {
   private:
     double fps, hz;
     int64_t perFrame = 0; // refreshes per frame when locked
+    bool several = false; // a whole number of frames per refresh; they are taken in the middle between two changes
     bool started = false;
     double offset = 0; // real time minus counted refreshes, smoothed
     int64_t anchorRefresh = 0, anchorFrame = 0, last = 0;

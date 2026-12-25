@@ -158,7 +158,7 @@ void Screen::copies() {
 
 void Screen::draw(ID3D11RenderTargetView* target, int width, int height) {
     std::vector<VideoLayer> videos;
-    for (auto& l : *frames) videos.push_back({l.frame.get(), l.alpha, l.fit});
+    for (auto& l : *frames) videos.push_back({l.frame.get(), l.alpha, *l.look, l.over.get(), l.overAlpha});
     shared.renderer.draw(target, width, height, videos, text->view(), fill);
     if (needed()) sending->take(target);
 

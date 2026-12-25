@@ -11,6 +11,36 @@ static bool isOpacity(double a) { return a >= 0 && a <= 1; }
 static bool isSize(int w, int h) { return w >= 2 && h >= 1 && w <= 8192 && h <= 8192; }
 static bool isRate(double fps) { return fps > 0 && fps <= 240; }
 
+static bool readCourse(const json& j, Course& c, std::string& error) {
+    c = {j.value("speed", 1.0), j.value("from", 0.0), j.value("to", 0.0), j.value("soft", 0.0)};
+    if (c.speed > 0 && c.speed <= 16 && c.from >= 0 && c.to >= 0 && c.soft >= 0) return true;
+    return error = "a speed or time that is not possible", false;
+}
+
+static bool readLook(const json& j, Look& l, std::string& error) {
+    static const std::pair<const char*, Fit> FITS[] = {{"contain", Fit::Contain}, {"cover", Fit::Cover}, {"fill", Fit::Fill}, {"blur", Fit::Blur}};
+    static const std::pair<const char*, Effect> EFFECTS[] = {{"hue-rotate", Effect::HueRotate}, {"invert", Effect::Invert}, {"grayscale", Effect::Grayscale}, {"sepia", Effect::Sepia}, {"brightness", Effect::Brightness}, {"contrast", Effect::Contrast}, {"saturate", Effect::Saturate}, {"opacity", Effect::Opacity}, {"blur", Effect::Blur}};
+    const auto named = [](auto& list, const std::string& name) { return std::find_if(std::begin(list), std::end(list), [&](auto& e) { return name == e.first; }); };
+    const std::string fit = j.value("fit", "contain");
+    const auto f = named(FITS, fit);
+    if (f == std::end(FITS)) return error = "unknown fit: " + fit, false;
+    l.fit = f->second;
+    if (j.contains("flip")) l.flipX = j["flip"].at(0).get<bool>(), l.flipY = j["flip"].at(1).get<bool>();
+    l.at = j.value("at", 0.5);
+    if (j.contains("behind")) l.behindBlur = j["behind"].at(0).get<double>(), l.behindOpacity = j["behind"].at(1).get<double>();
+    if (!isOpacity(l.at) || !isOpacity(l.behindOpacity) || l.behindBlur < 0) return error = "a position or bars that are not possible", false;
+    if (!j.contains("filter")) return true;
+    for (const json& v : j["filter"]) {
+        const std::string name = v.at(0).get<std::string>();
+        const auto e = named(EFFECTS, name);
+        if (e == std::end(EFFECTS)) return error = "unknown filter: " + name, false;
+        l.filters.push_back({e->second, v.at(1).get<double>()});
+        if (e->second != Effect::HueRotate && l.filters.back().amount < 0) return error = "a negative filter", false;
+    }
+    if (l.filters.size() > Look::MOST) return error = "too many filters", false;
+    return true;
+}
+
 std::optional<Message> parseMessage(std::string_view line, std::string& error) {
     const json j = json::parse(line, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return error = "not a JSON object", std::nullopt;
@@ -53,6 +83,7 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
                 m.paused = v.value("paused", false);
                 m.loop = v.value("loop", true);
                 m.sound = v.value("sound", false);
+                if (!readCourse(v, m.course, error)) return std::nullopt;
                 if (std::any_of(s.videos.begin(), s.videos.end(), [&](auto& other) { return other.id == m.id; })) return error = "two videos with one number", std::nullopt;
                 s.videos.push_back(std::move(m));
             }
@@ -61,10 +92,7 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
                 m.id = l.at("id").get<int>();
                 m.video = l.at("video").get<int>();
                 m.alpha = l.value("alpha", 1.0);
-                const std::string fit = l.value("fit", "contain");
-                if (fit == "cover") m.fit = Fit::Cover;
-                else if (fit == "fill") m.fit = Fit::Fill;
-                else if (fit != "contain") return error = "unknown fit: " + fit, std::nullopt;
+                if (!readLook(l, m.look, error)) return std::nullopt;
                 if (!isOpacity(m.alpha)) return error = "opacity is outside 0 to 1", std::nullopt;
                 if (std::any_of(s.layers.begin(), s.layers.end(), [&](auto& other) { return other.id == m.id; })) return error = "two layers with one number", std::nullopt;
                 if (std::none_of(s.videos.begin(), s.videos.end(), [&](auto& v) { return v.id == m.video; })) return error = "a layer without its video", std::nullopt;
@@ -87,7 +115,11 @@ std::optional<Message> parseMessage(std::string_view line, std::string& error) {
             }
             return a;
         }
-        if (type == "clock") return ClockMsg{j.at("id").get<int>(), j.at("time").get<double>(), j.value("paused", false), j.value("loop", true), j.value("sound", false), j.value("jump", false)};
+        if (type == "clock") {
+            ClockMsg c{j.at("id").get<int>(), j.at("time").get<double>(), j.value("paused", false), j.value("loop", true), j.value("sound", false), j.value("jump", false)};
+            if (!readCourse(j, c.course, error)) return std::nullopt;
+            return c;
+        }
         if (type == "text") {
             TextMsg t;
             t.output = j.at("output").get<std::string>();

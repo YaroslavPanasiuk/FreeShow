@@ -123,6 +123,8 @@ struct Decoder::Impl {
     Start aim;
     bool aiming = false; // frames before the aim are decoded but not handed over
     AVFrame* spare = av_frame_alloc(); // the last one of them, in case the clip ends first
+    double end = 0;    // of the part that is wanted
+    bool past = false; // it has come to that end
     int64_t nextIndex = 0, longest = 0;
     int loops = 0;
 
@@ -221,6 +223,7 @@ bool Decoder::Impl::start(const std::wstring& path, std::string& error) {
     clip.height = s->codecpar->height;
     clip.fps = av_q2d(s->avg_frame_rate.num ? s->avg_frame_rate : s->r_frame_rate);
     if (!(clip.fps > 0)) return error = "the video has no frame rate", false;
+    clip.length = s->duration > 0 ? s->duration * timeBase : format->duration / (double)AV_TIME_BASE;
     clip.frames = s->nb_frames > 0 ? s->nb_frames : std::llround(format->duration / (double)AV_TIME_BASE * clip.fps);
     firstPts = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time;
     thread = std::thread([this] {
@@ -308,8 +311,14 @@ bool Decoder::Impl::receive(bool& gotFrame) {
     if (r < 0) return fail("decoding failed: " + avText(r)), false;
     gotFrame = true;
     if (frame->format != AV_PIX_FMT_D3D11) return fail("the graphics card did not decode this video"), false;
+    // before the aim: that can lie behind the end by now, and then the last frame is wanted
+    if (end > 0 && frame->pts != AV_NOPTS_VALUE && (frame->pts - firstPts) * timeBase > end - 0.5 / clip.fps) {
+        past = true;
+        av_frame_unref(frame);
+        return true;
+    }
     if (aiming && frame->pts != AV_NOPTS_VALUE) {
-        const double due = aim.at + (aim.moving ? std::chrono::duration<double>(Clock::now() - aim.since).count() : 0);
+        const double due = aim.at + (aim.moving ? std::chrono::duration<double>(Clock::now() - aim.since).count() * aim.speed : 0);
         if ((frame->pts - firstPts) * timeBase < due - 0.5 / clip.fps) {
             av_frame_unref(spare);
             av_frame_move_ref(spare, frame);
@@ -369,6 +378,8 @@ void Decoder::Impl::run() {
             avcodec_flush_buffers(codec);
             av_frame_unref(spare);
             aiming = true;
+            past = false;
+            end = aim.end > aim.at ? aim.end : 0; // started behind it, the clip runs to its own end
             shift = 0;
             inThisLoop = 1; // the end may be near
             back = 0;
@@ -376,6 +387,15 @@ void Decoder::Impl::run() {
                 back = -1;
                 if (!toStart()) return;
             }
+        }
+        if (past) {
+            avcodec_flush_buffers(codec); // what is still in there comes later than the end
+            if (!endOfClip()) return;
+            if (jumping()) continue;
+            past = false;
+            end = 0;
+            if (!toStart()) return;
+            continue;
         }
         int r = av_read_frame(format, packet);
         if (r == AVERROR_EOF) {
@@ -438,6 +458,7 @@ std::unique_ptr<Decoder> Decoder::open(Device& device, const std::wstring& path,
     auto p = std::make_unique<Impl>(device);
     p->loop = loop;
     if (start.at > 0) p->wanted = start;
+    p->end = start.end;
     if (!p->start(path, error)) return nullptr;
     return std::unique_ptr<Decoder>(new Decoder(std::move(p)));
 }
@@ -475,15 +496,24 @@ std::shared_ptr<VideoFrame> Decoder::waitFor(int64_t index, int timeoutMs) {
     }
 }
 
-void Decoder::seek(double at, bool moving, Clock::time_point since) {
+void Decoder::seek(double at, bool moving, Clock::time_point since) { seek({at, moving, since}); }
+
+void Decoder::seek(const Start& to) {
     std::lock_guard g(impl->m);
-    impl->wanted = Start{std::max(0.0, at), moving, since};
+    impl->wanted = to;
+    impl->wanted->at = std::max(0.0, to.at);
     impl->counters.ended = false;
     impl->jumps++;
     impl->queue.clear();
     if (impl->current) impl->recent.push_back(std::move(impl->current)); // still being drawn
     impl->current = nullptr;
     impl->changed.notify_all();
+}
+
+void Decoder::numberFrom(int64_t first) {
+    std::lock_guard g(impl->m);
+    for (auto& f : impl->queue) f->index += first;
+    impl->nextIndex += first;
 }
 
 void Decoder::setLoop(bool on) {

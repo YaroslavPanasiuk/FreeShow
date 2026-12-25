@@ -31,6 +31,12 @@ struct PlayerCounters {
     double behindSound = 0; // seconds, of the last video that is heard
 };
 
+// What a screen shows of a video.
+struct Shown {
+    std::shared_ptr<VideoFrame> frame, over; // over: the start of a soft loop, fading in
+    double overAlpha = 0;
+};
+
 class View;
 
 // Plays one video for all screens that show it, and never makes them wait for the file or the decoder. For several threads.
@@ -48,24 +54,37 @@ class Player {
 
   private:
     friend class View;
-    // null until there is one
-    std::shared_ptr<VideoFrame> frameFor(View& v, int64_t refresh, double seconds, double refreshHz);
+    // without a frame until there is one
+    Shown frameFor(View& v, int64_t refresh, double seconds, double refreshHz);
     void join(View& v);
     void leave(View& v);
     void seek(double at);
+    Decoder::Start startAt(double at) const;
+    double rate() const { return decoder->info().fps * course.speed; } // frames in a second
+    double endAt() const, fromAt() const, softLength() const, period() const;
+    bool parted() const; // the loop needs a second decoder that waits at its start
+    void rewind();
+    Shown pictureAt(int64_t due);
     void begin(double seconds, double refreshHz, int64_t frame);
     const View* leader(const View& asking, double seconds) const;
     void followSound(View& v, double seconds);
 
+    Device& device;
     mutable std::mutex m;
     Closing& closing;
     std::vector<View*> views;
     std::future<Opened> opening;
     std::unique_ptr<Decoder> decoder;
     std::optional<Decoder::Start> later; // a jump that came before the file was open
-    std::shared_ptr<VideoFrame> newest;  // the furthest one that any screen shows
+    Shown newest;  // the furthest one that any screen shows
+    // For a loop with its own start, end or fade: it waits at the start, takes over at the end, and the other one goes back and waits.
+    std::unique_ptr<Decoder> ahead;
+    std::future<Opened> aheadOpening;
+    std::shared_ptr<VideoFrame> before;  // the last one of the decoder that was replaced
+    bool aheadRuns = false, aheadSought = false, aheadFailed = false;
     std::string error;
     bool paused, loop, sound;
+    Course course;
     bool waiting = true;  // for the first frames after opening or a jump
     bool restart = false; // after a pause the frames go on from "next"
     bool failed = false;
@@ -83,8 +102,8 @@ class View {
     View(std::shared_ptr<Player> player, Closing& closing, PlayerCounters& counters);
     ~View();
     View(const View&) = delete;
-    // the frame for the picture that will be visible at this refresh; null until the first one is there
-    std::shared_ptr<VideoFrame> frameFor(int64_t refresh, double seconds, double refreshHz);
+    // for the picture that will be visible at this refresh; without a frame until the first one is there
+    const Shown& frameFor(int64_t refresh, double seconds, double refreshHz);
     void turnTo(std::shared_ptr<Player> other); // the picture stays until the other video has one
     void freeze() { turnTo(nullptr); }          // keeps the picture and lets the video go
     const std::shared_ptr<Player>& video() const { return player; }
@@ -96,7 +115,7 @@ class View {
     std::shared_ptr<Player> player;
     Closing& closing;
     PlayerCounters& counters;
-    std::shared_ptr<VideoFrame> held;
+    Shown held;
     bool told = false;
     Beat rhythm;
     // the player's notes about this screen

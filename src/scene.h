@@ -1,4 +1,5 @@
 #pragma once
+#include "look.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -24,12 +25,18 @@ struct OutputMsg {
 struct OutputsMsg {
     std::vector<OutputMsg> outputs; // all of them; what is missing ends
 };
-enum class Fit { Contain, Cover, Fill };
 struct LayerMsg {
     int id = 0;    // the same video can be shown twice for a moment
     int video = 0;
     double alpha = 1;
-    Fit fit = Fit::Contain;
+    Look look;
+};
+// How a video runs. With a start, an end or a soft loop it goes from the end back to the start by a change to a second decoder.
+struct Course {
+    double speed = 1;
+    double from = 0, to = 0; // seconds; to: 0 for the end of the file
+    double soft = 0;         // seconds in which the end fades into the start
+    bool operator==(const Course&) const = default;
 };
 // A video that runs. Outputs with the same number show the same one, decoded once.
 struct VideoMsg {
@@ -38,6 +45,7 @@ struct VideoMsg {
     double time = 0;  // seconds in the clip, at the moment of sending
     bool paused = false, loop = true;
     bool sound = false; // audible, so the picture has to stay in step
+    Course course;
 };
 struct SceneMsg {
     std::string output;
@@ -56,6 +64,7 @@ struct ClockMsg {
     double time = 0;
     bool paused = false, loop = true, sound = false;
     bool jump = false; // go to this time; otherwise it only tells where FreeShow is
+    Course course;
 };
 struct TextMsg {
     std::string output;

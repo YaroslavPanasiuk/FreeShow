@@ -8,7 +8,9 @@ struct Drawn {
     double alpha;
     int video; // 0 when it stands because others need the decoder
     const std::string* path;
-    Fit fit;
+    const Look* look;
+    std::shared_ptr<VideoFrame> over; // the start of a soft loop, fading in
+    double overAlpha;
 };
 
 // The background videos of one output on top of each other, as FreeShow orders them.
@@ -36,7 +38,7 @@ class Layers {
     struct Layer {
         int id, video;
         std::string path;
-        Fit fit;
+        Look look;
         Fade fade;
         std::unique_ptr<View> view;
         int64_t order;

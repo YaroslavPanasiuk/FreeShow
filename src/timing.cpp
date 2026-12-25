@@ -40,6 +40,9 @@ RefreshCount::Moment RefreshCount::without(double now, double hz) {
 FrameClock::FrameClock(double clipFps, double refreshHz) : fps(clipFps), hz(refreshHz) {
     const double n = std::round(hz / fps);
     if (n >= 1 && std::abs(hz / fps / n - 1) < 0.005) perFrame = (int64_t)n;
+    // a fast video: the same number of frames at every refresh
+    const double m = std::round(fps / hz);
+    several = !perFrame && m >= 2 && std::abs(fps / hz / m - 1) < 0.005;
     // the frame that is nearest at the refresh stands for one refresh
     if (!perFrame) delay = {fps / hz / 2 - 0.5, fps / hz / 2};
 }

@@ -10,6 +10,8 @@ constexpr double FROM_START = 0.5; // a video asked for at most this much later 
 constexpr double IN_STEP = 0.06;   // picture and sound may be this far apart
 constexpr double TOO_FAR = 0.5;    // too much to catch up with single frames
 constexpr int CORRECT_EVERY = 5;   // frames
+constexpr double READY_BEFORE = 3; // seconds before it is needed the second decoder is opened
+constexpr int READY = 3;           // frames in the queue: ready to run without a gap
 
 template <class T> bool done(const std::future<T>& f) { return f.wait_for(0s) == std::future_status::ready; }
 }
@@ -33,12 +35,13 @@ void Closing::add(std::future<Opened> opening) {
     running.push_back(std::async(std::launch::async, [o = std::move(opening)]() mutable { o.get().decoder.reset(); }));
 }
 
-Player::Player(Device& device, Closing& c, const VideoMsg& v) : id(v.id), path(v.path), closing(c), paused(v.paused), loop(v.loop), sound(v.sound) {
-    Decoder::Start start{v.time, !v.paused, std::chrono::steady_clock::now()};
-    if (!v.paused && v.time < FROM_START) start = {};
+Player::Player(Device& dev, Closing& c, const VideoMsg& v) : id(v.id), path(v.path), device(dev), closing(c), paused(v.paused), loop(v.loop), sound(v.sound), course(v.course) {
+    Decoder::Start start = startAt(v.time);
+    if (!v.paused && v.time < FROM_START && !course.from) start.at = 0, start.moving = false;
+    if (!v.paused && course.from > 0 && std::abs(v.time - course.from) < FROM_START) start.at = course.from, start.moving = false;
     soundTime = v.time;
     soundNew = true;
-    opening = std::async(std::launch::async, [&device, p = wide(v.path), start, loop = v.loop] {
+    opening = std::async(std::launch::async, [&device = device, p = wide(v.path), start, loop = v.loop && !parted()] {
         Opened o;
         o.decoder = Decoder::open(device, p, o.error, start, loop);
         return o;
@@ -47,7 +50,40 @@ Player::Player(Device& device, Closing& c, const VideoMsg& v) : id(v.id), path(v
 
 Player::~Player() {
     closing.add(std::move(opening));
-    closing.add(std::move(decoder), std::move(newest));
+    closing.add(std::move(aheadOpening));
+    closing.add(std::move(ahead), std::move(before));
+    closing.add(std::move(decoder), std::move(newest.frame));
+    closing.add(nullptr, std::move(newest.over));
+}
+
+Decoder::Start Player::startAt(double at) const { return {at, !paused, std::chrono::steady_clock::now(), course.speed, course.to > course.from ? course.to : 0}; }
+
+double Player::endAt() const {
+    const double length = decoder ? decoder->info().length : 0;
+    return course.to > course.from && (!length || course.to < length) ? course.to : length;
+}
+
+// a start behind the end of the file does not count
+double Player::fromAt() const {
+    const double end = endAt();
+    return !end || course.from < end ? course.from : 0;
+}
+
+double Player::softLength() const { return std::min(course.soft, (endAt() - fromAt()) / 2); }
+
+double Player::period() const { return parted() ? endAt() - fromAt() - softLength() : decoder->info().frames / decoder->info().fps; }
+
+bool Player::parted() const {
+    return fromAt() > 0 || course.soft > 0 || (course.to > course.from && (!decoder || course.to < decoder->info().length));
+}
+
+void Player::rewind() {
+    before = nullptr;
+    aheadRuns = aheadSought = false;
+    if (!ahead) return;
+    Decoder::Start start = startAt(fromAt());
+    start.moving = false;
+    ahead->seek(start);
 }
 
 void Player::join(View& v) {
@@ -80,9 +116,11 @@ bool Player::takeError(std::string& text) {
 }
 
 void Player::seek(double at) {
-    const Decoder::Start to{at, !paused, std::chrono::steady_clock::now()};
-    if (decoder) decoder->seek(to.at, to.moving, to.since);
+    const Decoder::Start to = startAt(at);
+    if (decoder) decoder->setLoop(loop && !parted()), decoder->seek(to);
     else later = to;
+    before = nullptr;
+    if (aheadRuns || aheadSought) rewind();
     waiting = true;
     correcting = false;
 }
@@ -95,12 +133,16 @@ void Player::clock(const ClockMsg& c) {
     sound = c.sound;
     soundTime = c.time;
     soundNew = true;
+    const bool faster = course.speed != c.course.speed;
+    const bool otherPart = course.from != c.course.from || course.to != c.course.to || course.soft != c.course.soft;
+    course = c.course;
     const bool ended = decoder && decoder->stats().ended; // before the loop is switched on, which wakes the decoder
-    if (decoder) decoder->setLoop(loop);
-    if (c.jump) seek(c.time);
-    else if (looped && ended) seek(0);
-    else if (stopped && waiting && newest) seek(c.time); // the jump under way aims at a moving time
-    if (resumed) restart = true;
+    if (decoder) decoder->setLoop(loop && !parted());
+    if (otherPart) rewind();
+    if (c.jump || otherPart) seek(c.time);
+    else if (looped && ended) seek(fromAt());
+    else if (stopped && waiting && newest.frame) seek(c.time); // the jump under way aims at a moving time
+    if (resumed || faster) restart = true;
 }
 
 // The others keep step with this one. The fastest screen leads, because it never has to leave out a frame.
@@ -114,24 +156,24 @@ const View* Player::leader(const View& asking, double seconds) const {
 void Player::followSound(View& v, double seconds) {
     if (soundNew) soundAt = seconds;
     soundNew = false;
-    if (!sound || paused || waiting || !v.held || v.run != run || !decoder) return;
+    if (!sound || paused || waiting || !v.held.frame || v.run != run || !decoder) return;
     const ClipInfo clip = decoder->info();
     if (!clip.hasSound) return;
-    const double length = clip.frames / clip.fps;
-    double off = soundTime + (seconds - soundAt) - v.held->time; // more than 0: the picture is late
+    const double length = period(), end = parted() ? endAt() : length;
+    const double heard = soundTime + (seconds - soundAt) * course.speed;
+    double off = heard - v.held.frame->time; // more than 0: the picture is late
     if (loop && length > 0) off = std::remainder(off, length);
     else if (decoder->stats().ended) return;
+    off /= course.speed;
     v.counters.behindSound = off;
     if (std::abs(off) > TOO_FAR) {
         if (seconds - soughtAt < 2) return;
         soughtAt = seconds;
-        double to = soundTime + (seconds - soundAt);
-        if (loop && length > 0) to = std::fmod(to, length);
-        seek(to);
+        seek(loop && length > 0 && heard >= end ? end - length + std::fmod(heard - end, length) : heard);
         return;
     }
     if (std::abs(off) > IN_STEP) correcting = true;
-    else if (std::abs(off) < 1 / clip.fps) correcting = false;
+    else if (std::abs(off) < 1 / rate()) correcting = false;
     if (!correcting || sinceCorrection < CORRECT_EVERY) return;
     sinceCorrection = 0;
     base += off > 0 ? 1 : -1;
@@ -139,12 +181,63 @@ void Player::followSound(View& v, double seconds) {
 
 void Player::begin(double seconds, double refreshHz, int64_t frame) {
     run++;
-    zero = seconds + FrameClock(decoder->info().fps, refreshHz).head();
+    zero = seconds + FrameClock(rate(), refreshHz).head();
     base = frame;
     restart = false;
 }
 
-std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double seconds, double refreshHz) {
+// The frame with this number, and near the end of a loop with two decoders what the second one gives.
+Shown Player::pictureAt(int64_t due) {
+    if (before && due <= before->index) return {before}; // this screen is a frame behind the one that changed over
+    Shown p{decoder->frameAt(due)};
+    if (!p.frame) return p;
+    if (!loop || !parted()) {
+        if (aheadRuns) rewind();
+        return p;
+    }
+    const double end = endAt(), soft = softLength(), left = end - p.frame->time;
+    if (!ahead && !aheadFailed && !aheadOpening.valid() && left < soft + READY_BEFORE * course.speed) {
+        Decoder::Start start = startAt(fromAt());
+        start.moving = false;
+        aheadOpening = std::async(std::launch::async, [&device = device, path = wide(path), start] {
+            Opened o;
+            o.decoder = Decoder::open(device, path, o.error, start, false);
+            return o;
+        });
+    }
+    if (aheadOpening.valid() && done(aheadOpening)) {
+        ahead = aheadOpening.get().decoder;
+        aheadFailed = !ahead;
+        rewind(); // the start may be another one by now
+    }
+    const DecoderStats own = decoder->stats();
+    const bool atEnd = p.frame->index < due && own.ended && !own.queued;
+    if (aheadFailed && atEnd) return seek(fromAt()), Shown{}; // with a pause, but it goes on
+    if (!ahead) return p;
+    const DecoderStats other = ahead->stats();
+    const bool ready = other.queued >= READY || (other.ended && other.queued);
+    if (soft > 0 && left <= soft && !aheadRuns) {
+        // after a jump into the fade the second one has to be further on too
+        if (!aheadSought && soft - left > 0.25) ahead->seek(startAt(fromAt() + soft - left));
+        else if (ready) ahead->numberFrom(p.frame->index), aheadRuns = true;
+        aheadSought = true;
+    }
+    if (atEnd && (aheadRuns || ready)) {
+        if (!aheadRuns) ahead->numberFrom(due);
+        std::swap(decoder, ahead);
+        rewind();
+        before = p.frame;
+        auto after = decoder->frameAt(due);
+        return after ? Shown{after} : p;
+    }
+    if (aheadRuns && soft > 0) {
+        p.over = ahead->frameAt(due);
+        p.overAlpha = p.over ? std::clamp(1 - left / soft, 0.0, 1.0) : 0;
+    }
+    return p;
+}
+
+Shown Player::frameFor(View& v, int64_t refresh, double seconds, double refreshHz) {
     std::lock_guard g(m);
     v.rhythm = {};
     if (opening.valid() && done(opening)) {
@@ -152,8 +245,8 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
         decoder = std::move(o.decoder);
         if (!decoder) error = o.error + " (" + path + ")";
         else {
-            decoder->setLoop(loop);
-            if (later) decoder->seek(later->at, later->moving, later->since);
+            decoder->setLoop(loop && !parted());
+            if (later) decoder->seek(*later);
         }
         later.reset();
     }
@@ -161,7 +254,7 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
     v.asked = seconds;
     const View* lead = leader(v, seconds);
     if (!lead || lead == &v) followSound(v, seconds);
-    if (!decoder) return nullptr;
+    if (!decoder) return {};
 
     const DecoderStats s = decoder->stats();
     if (!s.error.empty() && !failed) {
@@ -169,11 +262,11 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
         error = s.error + " (" + path + ")";
     }
     if (waiting) {
-        if (s.queued < 3 && !(s.ended && s.queued)) return nullptr; // ready to run without a gap
+        if (s.queued < READY && !(s.ended && s.queued)) return {};
         auto first = decoder->frameAt(0);
-        if (!first) return nullptr; // the card has not finished it yet
+        if (!first) return {}; // the card has not finished it yet
         waiting = false;
-        newest = first;
+        newest = {first};
         next = 1;
         jumps++;
         begin(seconds, refreshHz, 0);
@@ -181,14 +274,14 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
     }
     if (paused) {
         v.jump = jumps;
-        v.next = newest->index + 1;
+        v.next = newest.frame->index + 1;
         return newest; // the same one on all screens
     }
     if (restart) begin(seconds, refreshHz, next);
     if (v.run != run) {
         lead = leader(v, seconds);
         v.run = run;
-        v.pace.emplace(decoder->info().fps, refreshHz);
+        v.pace.emplace(rate(), refreshHz);
         v.zeroRefresh = refresh;
         if (v.jump != jumps) v.next = -1;
         else v.pace->startWith(v.next - base);
@@ -200,8 +293,9 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
     int64_t due = base + std::max<int64_t>(0, v.pace->frameFor(refresh - v.zeroRefresh, seconds - zero, keep));
     due = std::max(due, v.next - 1); // never back
     v.rhythm = v.pace->beat();
-    auto frame = decoder->frameAt(due);
-    if (!frame) return nullptr;
+    Shown shown = pictureAt(due);
+    const auto& frame = shown.frame;
+    if (!frame) return {};
     if (frame->index < v.next) v.counters.repeated++;
     else {
         if (v.next >= 0) v.counters.skipped += frame->index - v.next;
@@ -210,15 +304,16 @@ std::shared_ptr<VideoFrame> Player::frameFor(View& v, int64_t refresh, double se
     }
     if (frame->index < due && !s.ended) v.counters.late++;
     v.next = frame->index + 1;
-    if (v.next > next) next = v.next, newest = frame;
-    return frame;
+    if (v.next > next) next = v.next, newest = shown;
+    return shown;
 }
 
 View::View(std::shared_ptr<Player> p, Closing& c, PlayerCounters& n) : closing(c), counters(n) { turnTo(std::move(p)); }
 
 View::~View() {
     turnTo(nullptr);
-    closing.add(nullptr, std::move(held));
+    closing.add(nullptr, std::move(held.frame));
+    closing.add(nullptr, std::move(held.over));
 }
 
 void View::turnTo(std::shared_ptr<Player> other) {
@@ -228,14 +323,14 @@ void View::turnTo(std::shared_ptr<Player> other) {
     if (player) player->join(*this);
 }
 
-std::shared_ptr<VideoFrame> View::frameFor(int64_t refresh, double seconds, double refreshHz) {
+const Shown& View::frameFor(int64_t refresh, double seconds, double refreshHz) {
     if (player)
-        if (auto frame = player->frameFor(*this, refresh, seconds, refreshHz)) held = std::move(frame);
+        if (Shown shown = player->frameFor(*this, refresh, seconds, refreshHz); shown.frame) held = std::move(shown);
     return held;
 }
 
 bool View::takeStarted() {
-    if (!held || told) return false;
+    if (!held.frame || told) return false;
     return told = true;
 }
 
