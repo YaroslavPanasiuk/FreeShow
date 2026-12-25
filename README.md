@@ -16,8 +16,8 @@ Tested on one laptop with NVIDIA GTX 1660 Ti and Intel UHD graphics. AMD is chos
 * Small pictures for FreeShow's previews, finished pictures for NDI
 * Reads files up to 32 MB ahead, so that a network drive may pause
 
-What it cannot play it refuses, and FreeShow shows it as before: HDR, video with transparency (ProRes 4444, for example), and what the
-graphics card cannot decode. It plays no sound, that stays with FreeShow. Other transitions than fades, blend modes, subtitles, recording,
+What it cannot play it refuses, and FreeShow shows it as it would without the engine: HDR, video with transparency, and what the graphics
+card cannot decode, such as H.264 with 10 bits. It plays no sound, that stays with FreeShow. Other transitions than fades, blend modes, subtitles, recording,
 streaming, OMT and SDI are missing.
 
 ## When something fails
