@@ -425,6 +425,50 @@ void LogBackendOnce(const char* name, const char* detail) {
     }
 }
 
+// The graphics card the page is drawn on. Null, the one Windows gives by default, is right unless Chromium was
+// told to use another (a laptop with two cards and --force_high_performance_gpu). Its textures can only be opened
+// on their own card, so the first one that cannot be opened decides it, for all contexts.
+std::mutex g_cardMutex;
+ComPtr<IDXGIAdapter1> g_card;
+std::chrono::steady_clock::time_point g_cardSearched{};
+
+ComPtr<IDXGIAdapter1> Card() {
+    std::lock_guard<std::mutex> g(g_cardMutex);
+    return g_card;
+}
+
+HRESULT CreateClassicDevice(IDXGIAdapter1* card, ComPtr<ID3D11Device>& device, ComPtr<ID3D11DeviceContext>& context) {
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    return D3D11CreateDevice(card, card ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, &fl, &context);
+}
+
+// true when the card that has this texture is another one than `used`: the caller builds its device again.
+// A handle that no card can open is not worth creating devices for each time, so at most one search a second.
+bool FindCard(HANDLE texture, IDXGIAdapter1* used) {
+    std::lock_guard<std::mutex> g(g_cardMutex);
+    if (g_card.Get() != used) return true;  // another context has just found it
+    const auto now = std::chrono::steady_clock::now();
+    if (g_cardSearched.time_since_epoch().count() && now - g_cardSearched < std::chrono::seconds(1)) return false;
+    g_cardSearched = now;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    ComPtr<IDXGIAdapter1> card;
+    for (UINT i = 0; factory->EnumAdapters1(i, card.ReleaseAndGetAddressOf()) == S_OK; i++) {
+        ComPtr<ID3D11Device> device;
+        ComPtr<ID3D11Device1> device1;
+        ComPtr<ID3D11DeviceContext> context;
+        ComPtr<ID3D11Texture2D> opened;
+        if (FAILED(CreateClassicDevice(card.Get(), device, context)) || FAILED(device.As(&device1))) continue;
+        if (FAILED(device1->OpenSharedResource1(texture, IID_PPV_ARGS(&opened))) && FAILED(device->OpenSharedResource(texture, IID_PPV_ARGS(&opened)))) continue;
+        DXGI_ADAPTER_DESC1 d = {};
+        card->GetDesc1(&d);
+        std::fprintf(stderr, "[READBACK] the page is drawn on %ls\n", d.Description);
+        g_card = card;
+        return true;
+    }
+    return false;
+}
+
 void DisableOn12(const char* reason) {
     bool expected = false;
     if (g_on12Disabled.compare_exchange_strong(expected, true)) {
@@ -1116,6 +1160,8 @@ struct ReadbackContext {
     ComPtr<ID3D12Resource> rbBuf;      // READBACK heap (WRITE_BACK / CPU-cached), persistently mapped
     void* rbPtr = nullptr;
     bool on12Active = false;      // this context's device chain is 11On12 (vs classic D3D11)
+    bool openedOk = false;        // this device has successfully opened a shared texture
+    ComPtr<IDXGIAdapter1> card;   // see g_card
     bool on12OpenedOk = false;    // the 11On12 device has successfully opened an Electron shared texture
     bool outBufOn12 = false;      // outBuf/outUav currently wrap convBuf12 (vs classic buffer + outStaging)
     bool pendingOn12 = false;     // the pending convert output lives in rbBuf (vs outStaging)
@@ -1178,13 +1224,14 @@ struct ReadbackContext {
         d12.Reset();
         on12Active = false;
         on12OpenedOk = false;
+        openedOk = false;
         deviceLost = false;
     }
 
-    // Try the full 11On12 chain on the DEFAULT adapter (same adapter selection as the classic path). Any
+    // Try the full 11On12 chain on the page's card (same adapter selection as the classic path). Any
     // failure returns false with the chain partially built — the caller resets and degrades.
     bool InitOn12() {
-        if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d12)))) return false;
+        if (FAILED(D3D12CreateDevice(card.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d12)))) return false;
         D3D12_COMMAND_QUEUE_DESC qd = {};
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (FAILED(d12->CreateCommandQueue(&qd, IID_PPV_ARGS(&d12Direct)))) return false;
@@ -1221,6 +1268,7 @@ struct ReadbackContext {
     bool EnsureDevice() {
         if (deviceLost) ResetDeviceChain();
         if (device1) return true;
+        card = Card();
         // §5 ladder step 1: D3D11On12 (cached readback). Failure degrades to the classic path — process-wide,
         // so later contexts don't re-pay a failing init per frame.
         if (On12Allowed()) {
@@ -1235,9 +1283,7 @@ struct ReadbackContext {
             ResetDeviceChain();
         }
         // §5 ladder step 2: classic D3D11 (WC staging + WaitGpu) — byte-identical to the shipping build.
-        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &device, &fl, &context))) return false;
+        if (FAILED(CreateClassicDevice(card.Get(), device, context))) return false;
         if (FAILED(device.As(&device1))) return false;
         int expected = 0;
         g_backendState.compare_exchange_strong(expected, 2);
@@ -1306,6 +1352,12 @@ struct ReadbackContext {
         if (!EnsureDevice()) { err = "D3D11CreateDevice failed"; return false; }
         HRESULT hr = device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(&shared));
         if (FAILED(hr)) hr = device->OpenSharedResource(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(&shared));
+        if ((FAILED(hr) || !shared) && !openedOk && FindCard(reinterpret_cast<HANDLE>(handle), card.Get())) {
+            ResetDeviceChain();
+            if (!EnsureDevice()) { err = "D3D11CreateDevice failed"; return false; }
+            hr = device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(&shared));
+            if (FAILED(hr)) hr = device->OpenSharedResource(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(&shared));
+        }
         if ((FAILED(hr) || !shared) && on12Active && !on12OpenedOk) {
             DisableOn12("OpenSharedResource failed on the 11On12 device");
             ResetDeviceChain();
@@ -1314,6 +1366,7 @@ struct ReadbackContext {
             if (FAILED(hr)) hr = device->OpenSharedResource(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(&shared));
         }
         if (FAILED(hr) || !shared) { err = "OpenSharedResource failed"; return false; }
+        openedOk = true;
         if (on12Active) on12OpenedOk = true;
         return true;
     }
