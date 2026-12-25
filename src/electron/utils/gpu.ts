@@ -6,7 +6,7 @@ import { ToMain } from "../../types/IPC/ToMain"
 import { config } from "../data/store"
 import { getMainWindow, hardwareAccelerationDisabled, isLinux, isMac } from "../index"
 import { sendToMain } from "../IPC/main"
-import { ENGINE_PROGRAM } from "../output/helpers/EngineHost"
+import { engineProgram } from "../output/helpers/EngineProgram"
 
 // Universal PCI vendor ids
 const PCI_VENDOR_NAMES: { [id: number]: string } = {
@@ -157,7 +157,7 @@ export function applyGraphicsDeviceSelection() {
 
     // Windows gives an app the power saving card of a PC with two. The engine has to draw on the same card as
     // FreeShow (it takes its text pictures), and that card is too slow for the outputs, which mostly hang on the other.
-    if (ENGINE_PROGRAM) app.commandLine.appendSwitch("force_high_performance_gpu")
+    if (engineProgram()) app.commandLine.appendSwitch("force_high_performance_gpu")
 }
 
 // ---- runtime health check -> verbose user notification ----

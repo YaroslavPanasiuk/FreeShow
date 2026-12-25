@@ -595,6 +595,8 @@
     "toast": {
         "saving": "Saving...",
         "saved": "Saved",
+        "engine_stopped": "The video engine stopped, so FreeShow shows the outputs itself. Turn them off and on to try it again.",
+        "engine_unusable": "The video engine cannot be used, so FreeShow shows the outputs itself. See the output settings.",
         "autosize_disabled": "Auto size disabled",
         "error_media": "Could not get media.",
         "empty_styles": "No styles",
@@ -1439,6 +1441,8 @@
         "startup_projects_list": "Show the projects list on startup",
         "auto_output": "Activate output screen on startup",
         "hide_cursor_in_output": "Hide cursor in output",
+        "native_engine": "Play output videos with the native engine (experimental)",
+        "native_engine_problem": "The native engine is not in use at the moment",
         "clear_media_when_finished": "Clear media when finished",
         "disable_presenter_controller_keys": "Disable presenter controller keys",
         "default_project_name": "Default project name",

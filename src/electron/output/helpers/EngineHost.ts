@@ -4,11 +4,11 @@ import net from "node:net"
 import { wait } from "../../utils/helpers"
 import { type EngineEvents, EngineLink, type EngineOutput } from "./EngineLink"
 import { type EnginePicture, pictureReader } from "./EnginePictures"
+import { engineProgram } from "./EngineProgram"
 import type { VideoClock } from "./EngineVideos"
 
 // The program of the native output engine: one for all outputs. It starts with the first of them and ends after the last.
 
-export const ENGINE_PROGRAM = process.platform === "win32" ? process.env.FS_ENGINE || "" : ""
 const PIPE = "freeshow-engine" // always the same, so a FreeShow that starts again finds a running engine
 const ALONE_SECONDS = 120 // without FreeShow the pictures stay this long
 const PAUSE_MS = 500
@@ -115,7 +115,7 @@ export class EngineHost {
     private launch(at: [number, number], link: EngineLink) {
         try {
             const stats = process.env.FS_ENGINE_STATS ? ["--stats", process.env.FS_ENGINE_STATS] : []
-            const p = spawn(ENGINE_PROGRAM, [...stats, "--at", at.join(), "--pipe", PIPE, "--gpu", this.gpu, "--max-seconds", process.env.FS_ENGINE_MAX_SECONDS || "0", "--alone-seconds", String(ALONE_SECONDS)], { stdio: ["ignore", "ignore", "pipe"] })
+            const p = spawn(engineProgram(), [...stats, "--at", at.join(), "--pipe", PIPE, "--gpu", this.gpu, "--max-seconds", process.env.FS_ENGINE_MAX_SECONDS || "0", "--alone-seconds", String(ALONE_SECONDS)], { stdio: ["ignore", "ignore", "pipe"] })
             p.stderr?.on("data", (d) => logEngine(String(d).trim()))
             p.on("exit", (code) => link.exited(code))
             p.on("error", (err) => {

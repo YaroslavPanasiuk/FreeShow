@@ -28,6 +28,7 @@ import { checkIfMediaDownloaded, downloadLessonsMedia, downloadMedia } from "../
 import { save } from "../data/save"
 import { _store, appDataPath, config, createStores, getStore, getStoreValue, setStoreValue } from "../data/store"
 import { captureSlide, doesMediaExist, getThumbnail, getThumbnailFolderPath, pdfToImage, saveImage } from "../data/thumbnails"
+import { Engine } from "../output/helpers/Engine"
 import { OutputHelper } from "../output/OutputHelper"
 import { pptToPdf } from "../output/ppt/pptToPdf"
 import { setWebsiteCapture } from "../output/websiteCapture"
@@ -128,6 +129,7 @@ export const mainResponses: MainResponses = {
     [Main.GET_WINDOWS]: () => getScreens("window"),
     [Main.GET_DISPLAYS]: () => screen.getAllDisplays(),
     [Main.GET_GRAPHICS_DEVICES]: async () => await listGraphicsDevices(),
+    [Main.ENGINE_STATE]: () => Engine.state(),
     [Main.GET_PERFORMANCE_METRICS]: () => getPerformanceMetrics(),
     [Main.OUTPUT]: (_, e) => (e.sender.id === getMainWindow()?.webContents.id ? "false" : "true"),
     // MEDIA

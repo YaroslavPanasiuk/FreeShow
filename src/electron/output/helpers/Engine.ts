@@ -2,14 +2,17 @@ import type { Display, Rectangle } from "electron"
 import { app, screen } from "electron"
 import path from "node:path"
 import { toApp } from "../.."
+import { ToMain } from "../../../types/IPC/ToMain"
 import { OUTPUT } from "../../../types/Channels"
 import { CaptureHelper } from "../../capture/CaptureHelper"
 import { SenderThread } from "../../capture/SenderThread"
+import { sendToMain } from "../../IPC/main"
 import { NdiSender } from "../../ndi/NdiSender"
 import { OutputHelper } from "../OutputHelper"
-import { ENGINE_PROGRAM, EngineHost, logEngine } from "./EngineHost"
+import { EngineHost, logEngine } from "./EngineHost"
 import { engineLook } from "./EngineLook"
 import { EnginePictures } from "./EnginePictures"
+import { engineChoice, engineProgram } from "./EngineProgram"
 import { EngineRefusals } from "./EngineRefusals"
 import { engineCanServe, engineStreams, follows, ownPictures, type Served } from "./EngineStreams"
 import { EngineVideos, type VideoLayer } from "./EngineVideos"
@@ -18,7 +21,7 @@ import { OutputLifecycle } from "./OutputLifecycle"
 import { RenderGroups } from "./RenderGroups"
 import { SharedFrames } from "./SharedFrames"
 
-// Prototype, off unless FS_ENGINE holds the path of the native output engine (Windows only).
+// Experimental, off unless it is switched on in the settings (Windows only).
 // The engine plays the background videos and shows the outputs that fill a screen; the capture surface of each output draws the rest.
 // A hidden NDI output takes the picture of a screen that looks the same, or else the engine draws one for it.
 
@@ -41,6 +44,7 @@ export class Engine {
     private static returning: NodeJS.Timeout | null = null
     private static bounds = new Map<string, Rectangle>() // of the outputs that are switched on
     private static gaveUp = false
+    private static problem = "" // why FreeShow shows the outputs itself, for the settings
     private static hooked = false
     private static requests = new Map<string, number>() // by output; a later start or stop replaces an earlier start
     private static stopping = new Map<string, Promise<unknown>>()
@@ -65,8 +69,12 @@ export class Engine {
                 const file = this.videos.pathOf(video)
                 if (file) for (const id of this.videos.showing(video)) this.refuseVideo(id, file, reason)
             },
-            outputFailed: (id) => this.refuse(id),
-            failed: (_reason, lasting) => {
+            outputFailed: (id) => {
+                this.refuse(id)
+                this.tell("an output could not be shown", false)
+            },
+            failed: (reason, lasting) => {
+                this.tell(reason, lasting)
                 this.gaveUp = true
                 for (const o of [...this.outputs.values()]) {
                     // the next try is up to the user
@@ -85,6 +93,16 @@ export class Engine {
         },
         (video) => this.videos.now(video)
     )
+
+    /** for the settings */
+    static state() {
+        return { ...engineChoice(), problem: this.problem }
+    }
+
+    private static tell(problem: string, lasting: boolean) {
+        this.problem = problem
+        sendToMain(ToMain.TOAST, lasting ? "toast.engine_unusable" : "toast.engine_stopped")
+    }
 
     static active(outputId: string) {
         return this.outputs.has(outputId)
@@ -121,7 +139,7 @@ export class Engine {
 
     /** other outputs show the picture of an engine output, or need something else from it, or at another rate */
     static updateStreams() {
-        if (!ENGINE_PROGRAM || (!this.outputs.size && !this.sending)) return
+        if (!engineProgram() || (!this.outputs.size && !this.sending)) return
         RenderGroups.recheck()
         const streams = [...this.outputs.keys()].flatMap((id) => {
             // one that has just left gets pictures until its own page is complete
@@ -138,7 +156,7 @@ export class Engine {
 
     /** the hidden outputs may need a picture of their own now, or none any more */
     static looksChanged() {
-        if (!ENGINE_PROGRAM || this.looking || !this.outputs.size) return
+        if (!engineProgram() || this.looking || !this.outputs.size) return
         this.looking = setTimeout(() => {
             this.looking = null
             this.shareOut()
@@ -202,7 +220,7 @@ export class Engine {
 
     /** these outputs show another page now, or their own again */
     static groupsChanged(ids: string[]) {
-        if (!ENGINE_PROGRAM) return
+        if (!engineProgram()) return
         // before its own page starts a video that it does not need
         if (ids.some((id) => !this.active(id) && !this.sourceOf(id))) this.shareOut()
         for (const id of ids) {
@@ -219,7 +237,7 @@ export class Engine {
 
     /** the output is on screen; only one that fills a whole screen is taken over */
     static start(outputId: string, bounds: Rectangle) {
-        if (!ENGINE_PROGRAM) return
+        if (!engineProgram()) return
         this.bounds.set(outputId, bounds)
         if (this.gaveUp || this.active(outputId) || this.refusals.has(outputId)) return
         if (!this.hooked) app.on("will-quit", () => this.host.quit())
@@ -273,6 +291,7 @@ export class Engine {
         const entry = this.outputs.get(id)
         if (!entry) return
         entry.shown = true
+        this.problem = ""
         this.tellWindow(entry)
         SharedFrames.refresh(id)
     }
@@ -358,7 +377,7 @@ export class Engine {
 
     /** back to the normal output window; staysVisible: the engine leaves only when that window has a picture; closing: nobody needs its page any more */
     static stop(outputId: string, { staysVisible = false, closing = false } = {}) {
-        if (!ENGINE_PROGRAM) return
+        if (!engineProgram()) return
         this.newRequest(outputId)
         if (!staysVisible) {
             this.refusals.forget(outputId)
@@ -440,7 +459,7 @@ export class Engine {
 
     /** FreeShow's playing states, also while no engine runs, for the next one */
     static playing(states: any) {
-        if (!ENGINE_PROGRAM) return
+        if (!engineProgram()) return
         this.refusals.update(states)
         const { news, split } = this.videos.update(states)
         const link = this.host.link

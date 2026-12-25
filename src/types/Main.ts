@@ -9,6 +9,8 @@ export interface Config {
     dataPath: string | null
     disableHardwareAcceleration: boolean | null
     graphicsDevice: string | null
+    /** Windows: videos of the outputs are played by a program of their own */
+    nativeEngine?: boolean | null
     /** last GPU problem reported, so it is not repeated every launch */
     gpuHealthNotice?: string
     autoErrorReporting?: boolean
