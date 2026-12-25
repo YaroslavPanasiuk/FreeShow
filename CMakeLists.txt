@@ -7,6 +7,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 add_compile_options(/W4 /permissive- /utf-8 /EHsc)
 # incremental linking has left old library code in a program
 add_link_options(/INCREMENTAL:NO)
+# otherwise the program holds the path of the build folder, often with somebody's name
+add_link_options(/PDBALTPATH:%_PDB%)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 enable_testing()
 
